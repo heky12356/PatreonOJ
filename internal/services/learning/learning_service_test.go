@@ -1,6 +1,7 @@
 package learning
 
 import (
+"patreonoj/internal/testcatalog"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,7 +22,7 @@ func newLearningServiceTestDB(t *testing.T) *gorm.DB {
 	}
 	if err := db.AutoMigrate(
 		&models.User{},
-		&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{},
+		&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{},
 		&models.Submission{},
 		&models.UserSolvedQuestion{},
 		&models.QuestionRelationEdge{},
@@ -29,7 +30,8 @@ func newLearningServiceTestDB(t *testing.T) *gorm.DB {
 	); err != nil {
 		t.Fatalf("migrate test db failed: %v", err)
 	}
-	return db
+	testcatalog.Install(t,db)
+ return db
 }
 
 func TestDenseQuestionGraphAvoidsSQLVariableLimit(t *testing.T) {

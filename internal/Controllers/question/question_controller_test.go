@@ -1,6 +1,7 @@
 package question
 
 import (
+"patreonoj/internal/testcatalog"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,9 +22,10 @@ func TestIndexExactTagFilterAndInputLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}); err != nil {
+	if err = db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}); err != nil {
 		t.Fatal(err)
 	}
+ testcatalog.Install(t,db)
 	rows := []models.Question{
 		{QuestionId: "A", Title: "sum", Tags: "数组,前缀和", Difficulty: "简单", Status: "published"},
 		{QuestionId: "B", Title: "sum", Tags: "二维数组", Difficulty: "简单", Status: "published"},
@@ -59,9 +61,10 @@ func TestShowMissingQuestionDoesNotPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}); err != nil {
+	if err = db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}); err != nil {
 		t.Fatal(err)
 	}
+ testcatalog.Install(t,db)
 	r := gin.New()
 	ctrl := NewQuestionController(db, nil)
 	r.GET("/question/:id", ctrl.Show)
@@ -77,9 +80,10 @@ func TestUpdateExplicitEmptyTagsAndContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.QuestionRelationEdge{}); err != nil {
+	if err = db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.QuestionRelationEdge{}); err != nil {
 		t.Fatal(err)
 	}
+ testcatalog.Install(t,db)
 	q := models.Question{QuestionId: "q1", Title: "Title", Content: "original", Tags: "array", Status: "published"}
 	if err = db.Create(&q).Error; err != nil {
 		t.Fatal(err)

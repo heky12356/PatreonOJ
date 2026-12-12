@@ -1,6 +1,7 @@
 package assessment
 
 import (
+"patreonoj/internal/testcatalog"
 	"fmt"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -16,12 +17,13 @@ func newAssessmentTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.Submission{}, &models.UserSolvedQuestion{}, &models.QuestionRelationEdge{}, &models.UserSkillMastery{}); err != nil {
+	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.Submission{}, &models.UserSolvedQuestion{}, &models.QuestionRelationEdge{}, &models.UserSkillMastery{}); err != nil {
 		t.Fatal(err)
 	}
 	sql, _ := db.DB()
 	t.Cleanup(func() { sql.Close() })
-	return db
+	testcatalog.Install(t,db)
+ return db
 }
 
 func TestEvidenceRepeatedACAndWorkerRetry(t *testing.T) {

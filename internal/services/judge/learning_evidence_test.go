@@ -1,6 +1,7 @@
 package judge
 
 import (
+"patreonoj/internal/testcatalog"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -21,9 +22,10 @@ func TestJudgeWAThenACRepeatedACAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.Question{}, &models.TestCase{}, &models.Submission{}, &models.UserSolvedQuestion{}); err != nil {
+	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.Question{}, &models.TestCase{}, &models.Submission{}, &models.UserSolvedQuestion{}); err != nil {
 		t.Fatal(err)
 	}
+ testcatalog.Install(t,db)
 	sql, _ := db.DB()
 	sql.SetMaxOpenConns(1)
 	t.Cleanup(func() { sql.Close() })

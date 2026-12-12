@@ -29,6 +29,8 @@ type QuestionListResult struct {
 }
 
 type QuestionCreateInput struct {
+	ConceptIDs  models.IDSelection
+	Editorial   string
 	QuestionID  string
 	Title       string
 	Content     string
@@ -40,14 +42,16 @@ type QuestionCreateInput struct {
 }
 
 type QuestionUpdateInput struct {
-	QuestionID  *string `json:"question_id"`
-	Title       *string `json:"title"`
-	Content     *string `json:"content"`
-	Difficulty  *string `json:"difficulty"`
-	TimeLimit   *int    `json:"time_limit"`
-	MemoryLimit *int    `json:"memory_limit"`
-	Tags        *string `json:"tags"`
-	Status      *string `json:"status"`
+	ConceptIDs   models.IDSelection `json:"concept_ids"`
+	AutoConcepts bool               `json:"auto_concepts"`
+	QuestionID   *string            `json:"question_id"`
+	Title        *string            `json:"title"`
+	Content      *string            `json:"content"`
+	Difficulty   *string            `json:"difficulty"`
+	TimeLimit    *int               `json:"time_limit"`
+	MemoryLimit  *int               `json:"memory_limit"`
+	Tags         *string            `json:"tags"`
+	Status       *string            `json:"status"`
 }
 
 func validateQuestion(q models.Question) error {
@@ -75,7 +79,7 @@ func (s *QuestionService) List(q, difficult string, isAdmin bool, pageIdx, pageS
 	return s.ListFiltered(q, difficult, "", isAdmin, pageIdx, pageSize)
 }
 
-func (s *QuestionService) ListFiltered(q, difficult, tag string, isAdmin bool, pageIdx, pageSize int) (*QuestionListResult, error) {
+func (s *QuestionService) ListFiltered(q, difficult, tag string, isAdmin bool, pageIdx, pageSize int, unclassified ...bool) (*QuestionListResult, error) {
 	query := strings.TrimSpace(q)
 	if query == "" {
 		query = "%"
@@ -105,10 +109,13 @@ func (s *QuestionService) ListFiltered(q, difficult, tag string, isAdmin bool, p
 	base := s.db.Model(&models.Question{}).Where("difficulty LIKE ? AND status LIKE ?", diff, status)
 	if tag = models.NormalizeSkill(tag); tag != "" {
 		concepts := s.db.Model(&models.KnowledgeConceptAlias{}).Select("concept_id").Where("name = ?", tag)
-		aligned := s.db.Model(&models.QuestionConcept{}).Select("question_id").Where("concept_id IN (?) AND review_status <> ?", concepts, "rejected")
+		aligned := models.PracticeLinks(s.db).Select("question_id").Where("concept_id IN (?)", concepts)
 		base = base.Where("id IN (?)", aligned)
 	}
 
+	if isAdmin && len(unclassified) > 0 && unclassified[0] {
+		base = base.Where("id NOT IN (?)", models.PracticeLinks(s.db).Select("question_id"))
+	}
 	if query != "%" {
 		if queryHasNumber {
 			base = base.Where(
@@ -165,7 +172,7 @@ func (s *QuestionService) Create(input QuestionCreateInput) (*models.Question, e
 	}
 
 	question := models.Question{
-		QuestionId:  questionID,
+		ManualConcepts: input.ConceptIDs != nil, QuestionId: questionID,
 		Title:       input.Title,
 		Content:     input.Content,
 		Difficulty:  input.Difficulty,
@@ -190,6 +197,15 @@ func (s *QuestionService) Create(input QuestionCreateInput) (*models.Question, e
 	}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&question).Error; err != nil {
+			return err
+		}
+		if strings.TrimSpace(input.Editorial) != "" {
+			if err := tx.Create(&models.QuestionReference{QuestionID: question.Id, Editorial: input.Editorial, Revision: 1}).Error; err != nil {
+				return err
+			}
+
+		}
+		if err := replaceSelection(tx, question.Id, input.ConceptIDs); err != nil {
 			return err
 		}
 		return refreshQuestionEdges(tx, question.Id)
@@ -287,7 +303,22 @@ func (s *QuestionService) UpdateFieldsByID(id int, input QuestionUpdateInput) (*
 		if err := validateQuestion(existing); err != nil {
 			return err
 		}
-		if err := tx.Model(&existing).Select("question_id", "title", "content", "difficulty", "time_limit", "memory_limit", "tags", "status").Updates(existing).Error; err != nil {
+		if input.AutoConcepts && input.ConceptIDs != nil {
+			return ErrQuestionInvalidInput
+		}
+		if input.ConceptIDs != nil {
+			existing.ManualConcepts = true
+		}
+		if input.AutoConcepts {
+			existing.ManualConcepts = false
+			if err := tx.Where("question_id = ? AND role IN ('practice','assesses') AND source IN ('tag','manual','auto_tag') AND review_status IN ('approved','rejected')", id).Delete(&models.QuestionConcept{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&existing).Select("manual_concepts", "question_id", "title", "content", "difficulty", "time_limit", "memory_limit", "tags", "status").Updates(existing).Error; err != nil {
+			return err
+		}
+		if err := replaceSelection(tx, existing.Id, input.ConceptIDs); err != nil {
 			return err
 		}
 		if oldID != existing.QuestionId {

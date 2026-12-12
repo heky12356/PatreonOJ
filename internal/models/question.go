@@ -13,7 +13,8 @@ type Question struct {
 	MemoryLimit int `gorm:"default:256" json:"memory_limit"`
 
 	// Tags keeps comma-separated tags for compatibility with existing logic.
-	Tags string `json:"tags"`
+	ManualConcepts bool   `gorm:"not null;default:false" json:"manual_concepts"`
+	Tags           string `json:"tags"`
 
 	// Optional normalized tag relation.
 	TagID int   `json:"tag_id"`

@@ -11,13 +11,17 @@ import (
 
 // Key is immutable. Names and aliases may change without moving learning history.
 type KnowledgeConcept struct {
-	ID           uint      `gorm:"primaryKey" json:"id"`
-	Key          string    `gorm:"size:128;not null;uniqueIndex" json:"key"`
-	Name         string    `gorm:"size:128;not null" json:"name"`
-	Definition   string    `gorm:"type:text" json:"definition"`
-	ReviewStatus string    `gorm:"size:16;not null;default:pending" json:"review_status"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Kind                string    `gorm:"size:16;not null;default:skill" json:"kind"`
+	CatalogVersion      string    `gorm:"size:128" json:"catalog_version"`
+	ActiveForPrediction bool      `json:"active_for_prediction"`
+	SortOrder           int       `json:"sort_order"`
+	ID                  uint      `gorm:"primaryKey" json:"id"`
+	Key                 string    `gorm:"size:128;not null;uniqueIndex" json:"key"`
+	Name                string    `gorm:"size:128;not null" json:"name"`
+	Definition          string    `gorm:"type:text" json:"definition"`
+	ReviewStatus        string    `gorm:"size:16;not null;default:pending" json:"review_status"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 func (KnowledgeConcept) TableName() string { return "knowledge_concept" }
@@ -47,6 +51,7 @@ type KnowledgeConceptEdge struct {
 func (KnowledgeConceptEdge) TableName() string { return "knowledge_concept_edge" }
 
 type QuestionConcept struct {
+	AnalysisID   uint    `json:"analysis_id"`
 	QuestionID   int     `gorm:"primaryKey;autoIncrement:false" json:"question_id"`
 	ConceptID    uint    `gorm:"primaryKey;autoIncrement:false;index" json:"concept_id"`
 	Role         string  `gorm:"size:32;not null" json:"role"`
@@ -140,26 +145,6 @@ func ResolveConcept(tx *gorm.DB, name string) (KnowledgeConcept, error) {
 		return c, err
 	}
 	return c, nil
-}
-
-func SyncQuestionConcepts(tx *gorm.DB, q Question) error {
-	if q.Id <= 0 {
-		return nil
-	}
-	if err := tx.Where("question_id = ? AND source = ?", q.Id, "tag").Delete(&QuestionConcept{}).Error; err != nil {
-		return err
-	}
-	for _, token := range SkillTokens(q.Tags) {
-		c, err := ResolveConcept(tx, token)
-		if err != nil {
-			return err
-		}
-		link := QuestionConcept{QuestionID: q.Id, ConceptID: c.ID, Role: "practice", Weight: 1, Source: "tag", Confidence: 0.5, ReviewStatus: "pending"}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&link).Error; err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // Hooks cover admin edits, imports and seed writers as well as the web service.

@@ -18,7 +18,7 @@ func fixture(t *testing.T) (*gorm.DB, pack) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.TestCase{}, &models.Tag{}, &models.QuestionTag{}, &models.QuestionRelationEdge{}); err != nil {
+	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.TestCase{}, &models.Tag{}, &models.QuestionTag{}, &models.QuestionRelationEdge{}); err != nil {
 		t.Fatal(err)
 	}
 	q := models.Question{QuestionId: "1000", Title: "existing", Status: "published"}

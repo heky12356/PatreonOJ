@@ -1,5 +1,7 @@
 # PatreonOJ
 
+知识地图按题目标签自动归类，管理员可调整目录和单题选择。启动、迁移与回退见 [知识地图说明](docs/knowledge-model.md)。离线标注实验不随 Web 启动。
+
 从 GitHub 拉取两个仓库、Docker Compose 构建部署、MySQL 配置、首次管理员授权、备份与升级见 [部署指南](部署指南.md)。生产使用 MySQL、Caddy 和独立判题容器；本地开发默认监听 `127.0.0.1:8080`。
 
 向已有站点追加题目、测试数据与图谱关系，见 [增量导入与算法学习路线](docs/practice-import.md)。

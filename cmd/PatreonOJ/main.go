@@ -42,6 +42,9 @@ func main() {
 	if err := models.AutoMigrate(); err != nil {
 		log.Fatalf("数据库表迁移失败: %v", err)
 	}
+	if err := models.InstallPracticeMap(models.DB); err != nil {
+		log.Fatalf("知识地图初始化失败: %v", err)
+	}
 	if err := assessment.MigrateKnowledge(models.DB); err != nil {
 		log.Fatalf("知识与证据迁移失败: %v", err)
 	}

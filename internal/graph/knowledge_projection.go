@@ -38,7 +38,7 @@ func DrainKnowledgeProjection(ctx context.Context, db *gorm.DB, publish func(con
 			return nil
 		}
 		var snapshot KnowledgeSnapshot
-		if err := tx.Find(&snapshot.Concepts).Error; err != nil {
+		if err := tx.Where("review_status = ?", "approved").Find(&snapshot.Concepts).Error; err != nil {
 			return err
 		}
 		if err := tx.Find(&snapshot.Aliases).Error; err != nil {
@@ -48,7 +48,7 @@ func DrainKnowledgeProjection(ctx context.Context, db *gorm.DB, publish func(con
 			return err
 		}
 		published := tx.Model(&models.Question{}).Select("id").Where("status = ?", "published")
-		if err := tx.Where("review_status <> ? AND question_id IN (?)", "rejected", published).Find(&snapshot.Alignments).Error; err != nil {
+		if err := tx.Where("review_status = ? AND question_id IN (?)", "approved", published).Find(&snapshot.Alignments).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("review_status <> ? AND (edge_type <> ? OR (source = ? AND review_status = ?))", "rejected", "PREREQUISITE", "manual", "approved").Find(&snapshot.Edges).Error; err != nil {

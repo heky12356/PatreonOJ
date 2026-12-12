@@ -18,7 +18,7 @@ func TestOwnSourceUsesAnEnvelopeCompatibleWithOlderClients(t *testing.T) {
 	}
 	conn, _ := db.DB()
 	defer conn.Close()
-	if err := db.AutoMigrate(&models.User{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.Submission{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.Submission{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := models.User{Username: "owner", UUID: "owner-uuid", Password: "hash", Status: "active"}

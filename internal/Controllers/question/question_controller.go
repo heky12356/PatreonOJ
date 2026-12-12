@@ -47,7 +47,7 @@ func (con *QuestionController) Index(c *gin.Context) {
 		isAdmin = util.UserInstance.HasPermission(user.(models.User), "admin")
 	}
 
-	result, err := con.service.ListFiltered(q, difficult, tag, isAdmin, pageIdx, pageSize)
+	result, err := con.service.ListFiltered(q, difficult, tag, isAdmin, pageIdx, pageSize, c.Query("unclassified") == "true")
 	if err != nil {
 		shared.APIError(c, http.StatusInternalServerError, "query question failed")
 		return
@@ -84,14 +84,16 @@ func (con *QuestionController) GetNewProblems(c *gin.Context) {
 // 新增题面
 func (con *QuestionController) Store(c *gin.Context) {
 	var request struct {
-		QuestionID  string `json:"question_id"`
-		Title       string `json:"title"`
-		Content     string `json:"content"`
-		Difficulty  string `json:"difficulty"`
-		TimeLimit   int    `json:"time_limit"`
-		MemoryLimit int    `json:"memory_limit"`
-		Tags        string `json:"tags"`
-		Status      string `json:"status"`
+		ConceptIDs  models.IDSelection `json:"concept_ids"`
+		Editorial   string             `json:"editorial"`
+		QuestionID  string             `json:"question_id"`
+		Title       string             `json:"title"`
+		Content     string             `json:"content"`
+		Difficulty  string             `json:"difficulty"`
+		TimeLimit   int                `json:"time_limit"`
+		MemoryLimit int                `json:"memory_limit"`
+		Tags        string             `json:"tags"`
+		Status      string             `json:"status"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		shared.APIError(c, http.StatusBadRequest, err.Error())
@@ -99,6 +101,7 @@ func (con *QuestionController) Store(c *gin.Context) {
 	}
 
 	question, err := con.service.Create(questionsvc.QuestionCreateInput{
+		ConceptIDs: request.ConceptIDs, Editorial: request.Editorial,
 		QuestionID:  strings.TrimSpace(request.QuestionID),
 		Title:       request.Title,
 		Content:     request.Content,
@@ -223,4 +226,23 @@ func (con *QuestionController) DeleteProblem(c *gin.Context) {
 	}
 
 	shared.APIOK(c, http.StatusOK, "delete question success", gin.H{})
+}
+
+func (con *QuestionController) Selection(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		shared.APIError(c, 400, "无效题目")
+		return
+	}
+	ids, err := con.service.Selection(id)
+	if errors.Is(err, questionsvc.ErrQuestionRecordNotFound) {
+		shared.APIError(c, 404, "题目不存在")
+		return
+	}
+	if err != nil {
+		shared.APIError(c, 500, "读取知识点失败")
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	shared.APIOK(c, 200, "ok", gin.H{"data": ids})
 }

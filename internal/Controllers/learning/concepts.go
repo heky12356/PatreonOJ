@@ -116,3 +116,67 @@ func (lc *LearningController) AlignQuestion(c *gin.Context) {
 	}
 	shared.APIOK(c, 200, "ok", nil)
 }
+
+func (lc *LearningController) GlobalMap(c *gin.Context) {
+	r, err := lc.service.UserMap(mapUser(c))
+	if err != nil {
+		conceptError(c, err)
+		return
+	}
+	shared.APIOK(c, 200, "ok", gin.H{"data": r})
+}
+func (lc *LearningController) BranchQuestions(c *gin.Context) {
+	page, size, err := shared.ParsePageSizeQuery(c, "page", "page_size", 1, 20, 100)
+	if err != nil || page > 100000 {
+		shared.APIError(c, 400, "invalid page")
+		return
+	}
+	user := mapUser(c)
+	status := c.DefaultQuery("status", "all")
+	if status != "all" && status != "solved" && status != "unsolved" {
+		shared.APIError(c, 400, "状态无效")
+		return
+	}
+	if status != "all" && user == "" {
+		shared.APIError(c, 401, "请先登录")
+		return
+	}
+	r, err := lc.service.FilteredBranch(c.Param("key"), page, size, user, c.Query("difficulty"), status)
+	if err != nil {
+		conceptError(c, err)
+		return
+	}
+	shared.APIOK(c, 200, "ok", gin.H{"data": r})
+}
+
+func mapUser(c *gin.Context) string {
+	c.Header("Cache-Control", "private, no-store")
+	u, _ := c.Get("currentUser")
+	user, _ := u.(models.User)
+	return user.UUID
+}
+func (lc *LearningController) MapBranch(c *gin.Context) {
+	page, size, err := shared.ParsePageSizeQuery(c, "page", "page_size", 1, 60, 120)
+	if err != nil || page > 100000 {
+		shared.APIError(c, 400, "invalid page")
+		return
+	}
+	r, err := lc.service.MapBranch(c.Param("key"), page, size)
+	if err != nil {
+		conceptError(c, err)
+		return
+	}
+	shared.APIOK(c, 200, "ok", gin.H{"data": r})
+}
+func (lc *LearningController) QuestionLocation(c *gin.Context) {
+	id, ok := conceptID(c)
+	if !ok {
+		return
+	}
+	r, err := lc.service.QuestionLocation(int(id))
+	if err != nil {
+		conceptError(c, err)
+		return
+	}
+	shared.APIOK(c, 200, "ok", gin.H{"data": r})
+}

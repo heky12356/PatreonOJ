@@ -20,12 +20,14 @@ import (
 )
 
 type LearningController struct {
+	db        *gorm.DB
 	service   *learningsvc.LearningService
 	responses *graphcache.Cache
 }
 
 func NewLearningController(db *gorm.DB) *LearningController {
 	return &LearningController{
+		db:        db,
 		service:   learningsvc.NewLearningService(db),
 		responses: graphcache.New(),
 	}

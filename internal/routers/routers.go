@@ -109,6 +109,10 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 		learningRouter.PUT("/concepts/:id", middleware.RequirePermission("admin"), learningCtrl.SaveConcept)
 		learningRouter.PUT("/concepts/:id/questions", middleware.RequirePermission("admin"), learningCtrl.AlignQuestion)
 		learningRouter.POST("/concept-edges", middleware.RequirePermission("admin"), learningCtrl.SaveConceptEdge)
+		learningRouter.GET("/map/branches/:key", learningCtrl.MapBranch)
+		learningRouter.GET("/questions/:id/knowledge", learningCtrl.QuestionLocation)
+		learningRouter.GET("/map", learningCtrl.GlobalMap)
+		learningRouter.GET("/map/concepts/:key/questions", learningCtrl.BranchQuestions)
 		learningRouter.GET("/tags", learningCtrl.Tags)
 		learningRouter.GET("/graph", learningCtrl.TagGraph)
 		learningRouter.GET("/users/:uuid/feedback", learningCtrl.GetUserFeedback)
@@ -125,6 +129,8 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 
 	questionAuthRouter := r.Group("/question").Use(middleware.RequirePermission("admin"))
 	{
+		questionAuthRouter.GET("/:id/concepts", questionCtrl.Selection)
+		questionAuthRouter.PUT("/:id/reference", learningCtrl.Reference)
 		questionAuthRouter.POST("/", questionCtrl.Store)
 		questionAuthRouter.POST("/:id", questionCtrl.Update)
 		questionAuthRouter.DELETE("/delete", questionCtrl.DeleteProblem)

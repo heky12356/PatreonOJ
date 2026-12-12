@@ -34,7 +34,7 @@ func (s *AssessmentService) RecordSubmission(sub models.Submission, firstSolve b
 			return err
 		}
 		var links []models.QuestionConcept
-		if err := tx.Where("question_id = ? AND role IN ? AND review_status <> ?", q.Id, []string{"practice", "assesses"}, "rejected").Find(&links).Error; err != nil {
+		if err := tx.Where("question_id = ? AND role IN ? AND review_status = ?", q.Id, []string{"practice", "assesses"}, "approved").Find(&links).Error; err != nil {
 			return err
 		}
 		for _, link := range links {

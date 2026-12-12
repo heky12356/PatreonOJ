@@ -15,7 +15,7 @@ func TestTagGraphsAreExactPublishedAndPaged(t *testing.T) {
 	}
 	sql, _ := db.DB()
 	defer sql.Close()
-	if err := db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.QuestionRelationEdge{}); err != nil {
+	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.QuestionRelationEdge{}); err != nil {
 		t.Fatal(err)
 	}
 	questions := []models.Question{{QuestionId: "A", Title: "long title", Tags: "数组,前缀和", Status: "published"}, {QuestionId: "B", Title: "second", Tags: "数组", Status: "published"}, {QuestionId: "C", Tags: "二维数组", Status: "published"}, {QuestionId: "D", Tags: "数组", Status: "draft"}, {QuestionId: "duplicate", Tags: "数组", Status: "published"}, {QuestionId: "duplicate", Tags: "数组", Status: "draft"}}

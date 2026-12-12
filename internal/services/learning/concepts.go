@@ -63,7 +63,7 @@ func (s *LearningService) ConceptCatalog(query string, page, size int) (*Concept
 	page = max(1, page)
 	size = min(120, max(1, size))
 	query = models.NormalizeSkill(query)
-	base := s.db.Model(&models.KnowledgeConcept{})
+	base := s.db.Model(&models.KnowledgeConcept{}).Where("review_status = ?", "approved")
 	if query != "" {
 		base = base.Where("INSTR(LOWER(name), ?) > 0 OR id IN (?)", query, s.db.Model(&models.KnowledgeConceptAlias{}).Select("concept_id").Where("INSTR(name, ?) > 0", query))
 	}
@@ -71,7 +71,7 @@ func (s *LearningService) ConceptCatalog(query string, page, size int) (*Concept
 	if err := base.Count(&out.Total).Error; err != nil {
 		return nil, err
 	}
-	counts := s.db.Table("question_concept qc").Select("COUNT(*)").Joins("JOIN question q ON q.id = qc.question_id").Where("qc.concept_id = knowledge_concept.id AND q.status = ?", "published")
+	counts := s.db.Table("question_concept qc").Select("COUNT(*)").Joins("JOIN question q ON q.id = qc.question_id").Where("qc.review_status = 'approved' AND qc.source IN ('manual','tag','auto_tag') AND qc.role IN ('practice','assesses') AND qc.concept_id = knowledge_concept.id AND q.status = ?", "published")
 	err := base.Select("knowledge_concept.*, (?) AS question_count", counts).Order("name ASC, id ASC").Offset((page - 1) * size).Limit(size).Scan(&out.Items).Error
 	return out, err
 }
@@ -98,14 +98,14 @@ type ConceptQuestion struct {
 
 func (s *LearningService) ConceptDetail(id uint, userID, query string, page, size int) (*ConceptDetail, error) {
 	out := &ConceptDetail{Aliases: []string{}, Nodes: []models.KnowledgeConcept{}, Edges: []models.KnowledgeConceptEdge{}, Questions: []ConceptQuestion{}, Page: max(1, page), PageSize: min(120, max(1, size))}
-	if err := s.db.First(&out.Concept, id).Error; err != nil {
+	if err := s.db.Where("review_status = ?", "approved").First(&out.Concept, id).Error; err != nil {
 		return nil, err
 	}
 	if err := s.db.Model(&models.KnowledgeConceptAlias{}).Where("concept_id = ?", id).Order("name").Pluck("name", &out.Aliases).Error; err != nil {
 		return nil, err
 	}
 	var edges []models.KnowledgeConceptEdge
-	if err := s.db.Where("from_concept_id = ? OR to_concept_id = ?", id, id).Order("id ASC").Limit(121).Find(&edges).Error; err != nil {
+	if err := s.db.Where("review_status = ?", "approved").Where("from_concept_id = ? OR to_concept_id = ?", id, id).Order("id ASC").Limit(121).Find(&edges).Error; err != nil {
 		return nil, err
 	}
 	if len(edges) > 120 {
@@ -120,7 +120,7 @@ func (s *LearningService) ConceptDetail(id uint, userID, query string, page, siz
 		return nil, err
 	}
 	out.Edges = edges
-	base := s.db.Table("question_concept qc").Joins("JOIN question q ON q.id = qc.question_id").Where("qc.concept_id = ? AND q.status = ?", id, "published")
+	base := s.db.Table("question_concept qc").Joins("JOIN question q ON q.id = qc.question_id").Where("qc.review_status = 'approved' AND qc.source IN ('manual','tag','auto_tag') AND qc.role IN ('practice','assesses') AND qc.concept_id = ? AND q.status = ?", id, "published")
 	query = strings.TrimSpace(query)
 	if query != "" {
 		base = base.Where("INSTR(LOWER(q.title), ?) > 0 OR INSTR(LOWER(q.question_id), ?) > 0", strings.ToLower(query), strings.ToLower(query))
@@ -145,9 +145,14 @@ func (s *LearningService) ConceptDetail(id uint, userID, query string, page, siz
 }
 
 type ConceptInput struct {
-	Name       string   `json:"name"`
-	Definition string   `json:"definition"`
-	Aliases    []string `json:"aliases"`
+	ParentIDs           models.IDSelection `json:"parent_ids"`
+	Kind                *string            `json:"kind"`
+	CatalogVersion      *string            `json:"catalog_version"`
+	ActiveForPrediction *bool              `json:"active_for_prediction"`
+	SortOrder           *int               `json:"sort_order"`
+	Name                string             `json:"name"`
+	Definition          string             `json:"definition"`
+	Aliases             []string           `json:"aliases"`
 }
 
 func (s *LearningService) SaveConcept(id uint, input ConceptInput) (*models.KnowledgeConcept, error) {
@@ -158,7 +163,23 @@ func (s *LearningService) SaveConcept(id uint, input ConceptInput) (*models.Know
 	}
 	var c models.KnowledgeConcept
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var catalog []models.KnowledgeConcept
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id ASC").Find(&catalog).Error; err != nil {
+			return err
+		}
 		if id == 0 {
+			var n int64
+			if err := tx.Model(&models.KnowledgeConceptAlias{}).Where("name=?", models.NormalizeSkill(input.Name)).Count(&n).Error; err != nil {
+				return err
+			}
+			if n > 0 {
+				return fmt.Errorf("%w: 名称或别名已存在", ErrConceptInput)
+			}
+			for _, item := range catalog {
+				if item.Key == models.NormalizeSkill(input.Name) {
+					return ErrConceptInput
+				}
+			}
 			var err error
 			c, err = models.ResolveConcept(tx, input.Name)
 			if err != nil {
@@ -191,9 +212,37 @@ func (s *LearningService) SaveConcept(id uint, input ConceptInput) (*models.Know
 				return fmt.Errorf("%w: alias already assigned", ErrConceptInput)
 			}
 		}
+		if input.Kind != nil {
+			switch *input.Kind {
+			case "domain", "family", "skill":
+				c.Kind = *input.Kind
+			default:
+				return ErrConceptInput
+			}
+		}
+		if input.CatalogVersion != nil {
+			if len(*input.CatalogVersion) > 128 {
+				return ErrConceptInput
+			}
+			c.CatalogVersion = *input.CatalogVersion
+		}
+		if input.ActiveForPrediction != nil {
+			if *input.ActiveForPrediction && c.CatalogVersion == "" {
+				return ErrConceptInput
+			}
+			c.ActiveForPrediction = *input.ActiveForPrediction
+		}
+		if input.SortOrder != nil {
+			c.SortOrder = *input.SortOrder
+		}
 		c.Name = strings.TrimSpace(input.Name)
 		c.Definition = input.Definition
 		c.ReviewStatus = "approved"
+		if input.ParentIDs != nil {
+			if err := replaceParents(tx, c.ID, input.ParentIDs, catalog); err != nil {
+				return err
+			}
+		}
 		if err := tx.Save(&c).Error; err != nil {
 			return err
 		}
@@ -289,7 +338,7 @@ func (s *LearningService) questionsForSkills(base *gorm.DB, skills []string) ([]
 			keys = append(keys, models.NormalizeSkill(skill))
 		}
 		cids := s.db.Model(&models.KnowledgeConceptAlias{}).Select("concept_id").Where("name IN ?", keys)
-		qids := s.db.Model(&models.QuestionConcept{}).Select("question_id").Where("concept_id IN (?) AND role IN ? AND review_status <> ?", cids, []string{"practice", "assesses"}, "rejected")
+		qids := models.PracticeLinks(s.db).Select("question_id").Where("concept_id IN (?)", cids)
 		base = base.Where("id IN (?)", qids)
 	}
 	qs := []models.Question{}
@@ -343,4 +392,49 @@ func (s *LearningService) conceptPathCandidates(currentQuestionID string, forwar
 		out = append(out, recCandidate{questionID: q.QuestionId, edgeType: "PREREQUISITE", reason: reason})
 	}
 	return out, nil
+}
+
+func replaceParents(tx *gorm.DB, child uint, ids []uint, catalog []models.KnowledgeConcept) error {
+	valid := map[uint]bool{}
+	for _, c := range catalog {
+		valid[c.ID] = c.ReviewStatus == "approved"
+	}
+	want := map[uint]bool{}
+	for _, id := range ids {
+		if id == child || !valid[id] {
+			return ErrConceptInput
+		}
+		want[id] = true
+	}
+	var edges []models.KnowledgeConceptEdge
+	if err := tx.Where("edge_type='BROADER' AND review_status='approved' AND source='manual'").Find(&edges).Error; err != nil {
+		return err
+	}
+	var drop []uint
+	for i, e := range edges {
+		if e.FromConceptID != child || !valid[e.ToConceptID] {
+			continue
+		}
+		if !want[e.ToConceptID] {
+			drop = append(drop, e.ID)
+			edges[i].ReviewStatus = "rejected"
+		}
+		delete(want, e.ToConceptID)
+	}
+	var add []models.KnowledgeConceptEdge
+	for id := range want {
+		add = append(add, models.KnowledgeConceptEdge{FromConceptID: child, ToConceptID: id, EdgeType: "BROADER", Source: "manual", Confidence: 1, ReviewStatus: "approved"})
+	}
+	if !models.Acyclic(append(edges, add...)) {
+		return fmt.Errorf("%w: 上级关系形成循环", ErrConceptInput)
+	}
+	if len(drop) > 0 {
+		if err := tx.Model(&models.KnowledgeConceptEdge{}).Where("id IN ?", drop).Update("review_status", "rejected").Error; err != nil {
+			return err
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "from_concept_id"}, {Name: "to_concept_id"}, {Name: "edge_type"}}, DoUpdates: clause.AssignmentColumns([]string{"source", "confidence", "review_status", "updated_at"})}).Create(&add).Error
 }
