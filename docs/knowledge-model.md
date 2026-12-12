@@ -51,10 +51,13 @@ API 启动先执行表迁移，再运行一次 `assessment.MigrateKnowledge`。�
 
 | 方法与路径 | 用途 | 权限 |
 | --- | --- | --- |
+| `GET /learning/map` | 目录和图谱共用的节点、上下级关系、去重题量及登录用户的通过数 | 公开，游客无个人进度 |
+| `GET /learning/map/concepts/:key/questions` | 当前节点与下级的合并题单，支持 `page`、`page_size`、`difficulty` 和 `status` | 公开，`solved` 和 `unsolved` 需登录 |
+| `GET /learning/questions/:id/knowledge` | 题目描述旁的直接知识点，按题目主键查询 | 仅已发布题目，未归类返回空数组 |
 | `GET /learning/concepts?q=&page=1&page_size=120` | 搜索名称和别名、分页目录及已发布题数 | 公开 |
 | `GET /learning/concepts/:id?q=&page=1&page_size=20` | 定义、别名、直接关系、覆盖题目和当前会话用户能力 | 公开；匿名不返回个人状态 |
 | `POST /learning/concepts` | 创建唯一名称的概念 | admin |
-| `PUT /learning/concepts/:id` | 改名、定义和追加别名 | admin |
+| `PUT /learning/concepts/:id` | 改名、编辑定义、追加别名、排序和调整上级 | admin |
 | `POST /learning/concept-edges` | 新建或更新关系及审核状态 | admin |
 | `PUT /learning/concepts/:id/questions` | 人工维护题目对齐 | admin |
 
