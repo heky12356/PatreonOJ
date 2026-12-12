@@ -103,6 +103,12 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 
 	learningRouter := r.Group("/learning")
 	{
+		learningRouter.GET("/concepts", learningCtrl.Concepts)
+		learningRouter.GET("/concepts/:id", learningCtrl.Concept)
+		learningRouter.POST("/concepts", middleware.RequirePermission("admin"), learningCtrl.SaveConcept)
+		learningRouter.PUT("/concepts/:id", middleware.RequirePermission("admin"), learningCtrl.SaveConcept)
+		learningRouter.PUT("/concepts/:id/questions", middleware.RequirePermission("admin"), learningCtrl.AlignQuestion)
+		learningRouter.POST("/concept-edges", middleware.RequirePermission("admin"), learningCtrl.SaveConceptEdge)
 		learningRouter.GET("/tags", learningCtrl.Tags)
 		learningRouter.GET("/graph", learningCtrl.TagGraph)
 		learningRouter.GET("/users/:uuid/feedback", learningCtrl.GetUserFeedback)

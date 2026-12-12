@@ -21,7 +21,7 @@ func newLearningServiceTestDB(t *testing.T) *gorm.DB {
 	}
 	if err := db.AutoMigrate(
 		&models.User{},
-		&models.Question{},
+		&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{},
 		&models.Submission{},
 		&models.UserSolvedQuestion{},
 		&models.QuestionRelationEdge{},
@@ -199,7 +199,8 @@ func TestLearningService_ChallengedRecommendPrerequisite(t *testing.T) {
 			ID:         fmt.Sprintf("s_ch_%d", i),
 			UserID:     "u2",
 			QuestionID: hard.Id,
-			Status:     "error",
+			Status:     "completed",
+			Verdict:    "WA",
 		}).Error; err != nil {
 			t.Fatalf("seed submission failed: %v", err)
 		}
@@ -209,6 +210,7 @@ func TestLearningService_ChallengedRecommendPrerequisite(t *testing.T) {
 		FromQuestionID: "base",
 		ToQuestionID:   "hard",
 		EdgeType:       models.QuestionRelationEdgeTypePrerequisite,
+		Source:         "manual", ReviewStatus: "approved", Confidence: 1,
 	}).Error; err != nil {
 		t.Fatalf("seed edge failed: %v", err)
 	}
@@ -257,6 +259,7 @@ func TestLearningService_BuildQuestionGraph(t *testing.T) {
 		FromQuestionID: "P1002",
 		ToQuestionID:   "P1003",
 		EdgeType:       models.QuestionRelationEdgeTypePrerequisite,
+		Source:         "manual", ReviewStatus: "approved", Confidence: 1,
 	}).Error; err != nil {
 		t.Fatalf("seed edge failed: %v", err)
 	}
@@ -309,12 +312,17 @@ func TestLearningService_BuildUserFeedback(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed solved record failed: %v", err)
 	}
-	if err := db.Create(&[]models.UserSkillMastery{
-		{UserID: "u-feedback", SkillKey: "dp", Mastery: 0.2},
-		{UserID: "u-feedback", SkillKey: "array", Mastery: 0.9},
-		{UserID: "u-feedback", SkillKey: "graph", Mastery: 0.55},
-	}).Error; err != nil {
-		t.Fatalf("seed masteries failed: %v", err)
+	for _, seed := range []struct {
+		key   string
+		score float64
+	}{{"dp", 0.2}, {"array", 0.9}, {"graph", 0.55}} {
+		c, err := models.ResolveConcept(db, seed.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&models.UserSkillState{UserID: "u-feedback", ConceptID: c.ID, Mastery: seed.score}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	svc := NewLearningService(db)

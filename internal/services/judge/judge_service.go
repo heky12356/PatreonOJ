@@ -161,14 +161,17 @@ func (js *JudgeService) JudgeCodeContext(ctx context.Context, submission *models
 		if updated.RowsAffected != 1 {
 			return ErrSubmissionStale
 		}
-		if !allCorrect {
-			return nil
+		firstSolve := false
+		if allCorrect {
+			solved := models.UserSolvedQuestion{UserUUID: current.UserID, QuestionID: current.QuestionID, SolvedAt: time.Now()}
+			inserted := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_uuid"}, {Name: "question_id"}}, DoNothing: true}).Create(&solved)
+			if inserted.Error != nil {
+				return inserted.Error
+			}
+			firstSolve = inserted.RowsAffected == 1
 		}
-		solved := models.UserSolvedQuestion{UserUUID: current.UserID, QuestionID: current.QuestionID, SolvedAt: time.Now()}
-		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_uuid"}, {Name: "question_id"}}, DoNothing: true}).Create(&solved).Error; err != nil {
-			return err
-		}
-		return assessmentsvc.NewAssessmentService(tx).UpdateUserMasteryBasedOnResult(current.UserID, current.QuestionID, true)
+		current.Verdict, current.RuntimeMs, current.UpdatedAt = verdict, runtime, time.Now()
+		return assessmentsvc.NewAssessmentService(tx).RecordSubmission(current, firstSolve)
 	})
 	if err != nil {
 		return fmt.Errorf("save judgement transaction: %w", err)

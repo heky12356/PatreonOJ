@@ -21,7 +21,7 @@ func activityDB(t *testing.T) (*gorm.DB, models.User, models.User, models.Questi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.User{}, &models.Question{}, &models.Submission{}, &models.TestCase{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.Submission{}, &models.TestCase{}); err != nil {
 		t.Fatal(err)
 	}
 	conn, _ := db.DB()

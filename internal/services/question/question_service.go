@@ -103,22 +103,12 @@ func (s *QuestionService) ListFiltered(q, difficult, tag string, isAdmin bool, p
 	}
 
 	base := s.db.Model(&models.Question{}).Where("difficulty LIKE ? AND status LIKE ?", diff, status)
-	if tag = strings.ToLower(strings.TrimSpace(tag)); tag != "" {
-		// Match complete CSV tokens, including legacy separators. INSTR treats
-		// percent/underscore literally; user input never becomes SQL syntax.
-		normalized := "LOWER(COALESCE(tags, ''))"
-		args := make([]any, 0, 9)
-		for _, separator := range []string{"，", ";", "；", "|", "/", "\\", " "} {
-			normalized = "REPLACE(" + normalized + ", ?, ',')"
-			args = append(args, separator)
-		}
-		padded := "(',' || " + normalized + " || ',')"
-		if s.db.Dialector.Name() == "mysql" {
-			padded = "CONCAT(',', " + normalized + ", ',')"
-		}
-		args = append(args, ","+tag+",")
-		base = base.Where("INSTR("+padded+", ?) > 0", args...)
+	if tag = models.NormalizeSkill(tag); tag != "" {
+		concepts := s.db.Model(&models.KnowledgeConceptAlias{}).Select("concept_id").Where("name = ?", tag)
+		aligned := s.db.Model(&models.QuestionConcept{}).Select("question_id").Where("concept_id IN (?) AND review_status <> ?", concepts, "rejected")
+		base = base.Where("id IN (?)", aligned)
 	}
+
 	if query != "%" {
 		if queryHasNumber {
 			base = base.Where(

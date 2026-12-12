@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"patreonoj/internal/models"
+	"patreonoj/internal/services/assessment"
 
 	"gorm.io/gorm"
 )
@@ -162,9 +163,20 @@ func (w *SubmissionWorker) process(parent context.Context, submission *models.Su
 	// Use a fresh bounded context to release the lease even during shutdown.
 	saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer saveCancel()
-	if saveErr := w.db.WithContext(saveCtx).Model(&models.Submission{}).
-		Where("id = ? AND status = ? AND updated_at = ?", submission.ID, "processing", lease).
-		Updates(updates).Error; saveErr != nil {
+	if saveErr := w.db.WithContext(saveCtx).Transaction(func(tx *gorm.DB) error {
+		updated := tx.Model(&models.Submission{}).Where("id = ? AND status = ? AND updated_at = ?", submission.ID, "processing", lease).Updates(updates)
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected == 1 && updates["verdict"] == "CE" {
+			evidence := *submission
+			evidence.Verdict = "CE"
+			evidence.RuntimeMs = 0
+			evidence.UpdatedAt = time.Now()
+			return assessment.NewAssessmentService(tx).RecordSubmission(evidence, false)
+		}
+		return nil
+	}); saveErr != nil {
 		log.Printf("save submission failure failed, submission=%s err=%v", submission.ID, saveErr)
 	}
 	if parent.Err() == nil && updates["status"] == "pending" {

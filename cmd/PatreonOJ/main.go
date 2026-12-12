@@ -16,6 +16,7 @@ import (
 	"patreonoj/internal/models"
 	"patreonoj/internal/oss"
 	"patreonoj/internal/routers"
+	"patreonoj/internal/services/assessment"
 
 	"github.com/gin-gonic/gin"
 )
@@ -40,6 +41,9 @@ func main() {
 	// 自动迁移数据库表
 	if err := models.AutoMigrate(); err != nil {
 		log.Fatalf("数据库表迁移失败: %v", err)
+	}
+	if err := assessment.MigrateKnowledge(models.DB); err != nil {
+		log.Fatalf("知识与证据迁移失败: %v", err)
 	}
 	if sqlDB, err := models.DB.DB(); err == nil {
 		defer sqlDB.Close()
@@ -83,7 +87,6 @@ func main() {
 		}
 	}
 
-	var graphService *graph.QuestionGraphService
 	if config.GlobalConfig.GraphDatabase.Enabled {
 		neo4jClient, err := graph.NewNeo4jClient(graph.Neo4jConfig{
 			URI:      config.GlobalConfig.GraphDatabase.Neo4j.URI,
@@ -92,18 +95,14 @@ func main() {
 			Database: config.GlobalConfig.GraphDatabase.Neo4j.Database,
 		})
 		if err != nil {
-			log.Printf("Warning: Failed to initialize Neo4j client: %v", err)
+			log.Printf("Neo4j projection unavailable; SQL remains authoritative: %v", err)
 		} else {
 			defer neo4jClient.Close()
-			graphService = graph.NewQuestionGraphService(neo4jClient)
-			log.Printf("图数据库服务初始化成功: %s", config.GlobalConfig.GraphDatabase.Neo4j.URI)
-		}
-	}
-	if graphService != nil {
-		ctx, cancelGraph := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancelGraph()
-		if err := graphService.InitGraph(ctx, models.DB); err != nil {
-			log.Printf("warning: failed to init graph: %v", err)
+			if err := models.EnqueueKnowledgeProjection(models.DB); err != nil {
+				log.Fatalf("queue graph projection: %v", err)
+			}
+			stopProjection := graph.StartKnowledgeProjection(models.DB, neo4jClient)
+			defer stopProjection()
 		}
 	}
 

@@ -84,6 +84,15 @@ func TestUserRoutesAndSessionLogout(t *testing.T) {
 		want               int
 	}{
 		{"GET", "/healthz", "", nil, 200},
+		{"GET", "/learning/concepts", "", nil, 200},
+		{"POST", "/learning/concepts", `{"name":"数组"}`, nil, 401},
+		{"POST", "/learning/concepts", `{"name":"数组"}`, cookie, 403},
+		{"POST", "/learning/concepts", `{"name":"数组","definition":"索引序列","aliases":["array"]}`, &http.Cookie{Name: "session_id", Value: "admin-session"}, 200},
+		{"GET", "/learning/concepts/1", "", nil, 200},
+		{"GET", "/learning/concepts/0", "", nil, 400},
+		{"GET", "/learning/concepts/9999", "", nil, 404},
+		{"POST", "/learning/concept-edges", `{}`, cookie, 403},
+		{"PUT", "/learning/concepts/1/questions", `{}`, cookie, 403},
 		{"GET", "/user/owner-uuid", "", cookie, 200},
 		{"GET", "/user/other-uuid", "", cookie, 403},
 		{"PUT", "/user/owner-uuid", `{"nickname":"updated"}`, cookie, 200},
@@ -94,6 +103,24 @@ func TestUserRoutesAndSessionLogout(t *testing.T) {
 		w := request(tc.method, tc.path, tc.body, tc.cookie)
 		if w.Code != tc.want {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
+		}
+	}
+
+	for _, state := range []models.UserSkillState{{UserID: "owner-uuid", ConceptID: 1, Mastery: 0.2}, {UserID: "other-uuid", ConceptID: 1, Mastery: 0.9}} {
+		if err := db.Create(&state).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		want   string
+	}{{nil, `"state":null`}, {cookie, `"user_id":"owner-uuid"`}} {
+		response := request("GET", "/learning/concepts/1?user_id=other-uuid", "", tc.cookie)
+		if response.Code != 200 || !strings.Contains(response.Body.String(), tc.want) || strings.Contains(response.Body.String(), `"user_id":"other-uuid"`) {
+			t.Fatalf("concept state isolation: %s", response.Body)
+		}
+		if response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("personal concept state is cacheable")
 		}
 	}
 	w = request("GET", "/user/1/public", "", nil)

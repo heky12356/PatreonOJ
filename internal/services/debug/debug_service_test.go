@@ -38,7 +38,7 @@ func setup(t *testing.T, runner Runner) (*Service, *gorm.DB, *objects) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.Question{}, &models.TestCase{}, &models.Submission{}, &models.UserSolvedQuestion{}, &models.UserSkillMastery{}); err != nil {
+	if err := db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.TestCase{}, &models.Submission{}, &models.UserSolvedQuestion{}, &models.UserSkillMastery{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []models.Question{{Id: 1, QuestionId: "p1", Title: "Public", Status: "published", TimeLimit: 999999, MemoryLimit: 9999}, {Id: 2, QuestionId: "p2", Title: "Draft", Status: "draft"}} {

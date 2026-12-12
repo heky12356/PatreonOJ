@@ -851,7 +851,7 @@ func (s *QuestionGraphService) InitGraph(ctx context.Context, db *gorm.DB) error
 
 	dbRelationMap := make(map[string]QuestionRelation, len(dbRelations))
 	for _, r := range dbRelations {
-		relType, ok := mapEdgeTypeToRelationshipType(r.EdgeType)
+		relType, ok := mapEdgeTypeToRelationshipType(r.EffectiveType())
 		if !ok {
 			continue
 		}

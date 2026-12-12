@@ -100,6 +100,7 @@ func AutoMigrate() error {
 		&User{},
 		&Role{},
 		&Permission{},
+		&KnowledgeOutbox{}, &KnowledgeProjectionLock{}, &KnowledgeConcept{}, &KnowledgeConceptAlias{}, &KnowledgeConceptEdge{}, &QuestionConcept{}, &UserSkillState{}, &LearningEvidence{}, &KnowledgeMigration{},
 		&Question{},
 		&Tag{},
 		&Submission{},

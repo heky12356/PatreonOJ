@@ -74,9 +74,12 @@ type QuestionGraphNode struct {
 }
 
 type QuestionGraphEdge struct {
-	FromQuestionID string `json:"from_question_id"`
-	ToQuestionID   string `json:"to_question_id"`
-	EdgeType       string `json:"edge_type"`
+	FromQuestionID string  `json:"from_question_id"`
+	ToQuestionID   string  `json:"to_question_id"`
+	EdgeType       string  `json:"edge_type"`
+	Source         string  `json:"source"`
+	Confidence     float64 `json:"confidence"`
+	ReviewStatus   string  `json:"review_status"`
 }
 
 type QuestionGraphTreeChild struct {
@@ -173,7 +176,7 @@ func (s *LearningService) BuildQuestionGraphLimited(questionPK, depth, maxGraphN
 		candidates := make([]models.QuestionRelationEdge, 0)
 		for _, direction := range []struct{ column, order string }{{"from_question_id", "from_question_id, edge_type, to_question_id"}, {"to_question_id", "to_question_id, edge_type, from_question_id"}} {
 			var batch []models.QuestionRelationEdge
-			if err := s.db.Select("from_question_id, to_question_id, edge_type").Where(direction.column+" IN ?", frontier).Order(direction.order).Limit(maxGraphEdges + 1).Find(&batch).Error; err != nil {
+			if err := s.db.Select("from_question_id, to_question_id, edge_type, source, confidence, review_status").Where(direction.column+" IN ?", frontier).Order(direction.order).Limit(maxGraphEdges + 1).Find(&batch).Error; err != nil {
 				return nil, err
 			}
 			if len(batch) > maxGraphEdges {
@@ -194,6 +197,10 @@ func (s *LearningService) BuildQuestionGraphLimited(questionPK, depth, maxGraphN
 		})
 		next := map[string]bool{}
 		for _, e := range candidates {
+			if e.ReviewStatus == "rejected" {
+				continue
+			}
+			e.EdgeType = e.EffectiveType()
 			if !e.EdgeType.Valid() {
 				continue
 			}
@@ -221,7 +228,7 @@ func (s *LearningService) BuildQuestionGraphLimited(questionPK, depth, maxGraphN
 				truncated = true
 				continue
 			}
-			edgeSet[key] = QuestionGraphEdge{FromQuestionID: e.FromQuestionID, ToQuestionID: e.ToQuestionID, EdgeType: string(e.EdgeType)}
+			edgeSet[key] = QuestionGraphEdge{FromQuestionID: e.FromQuestionID, ToQuestionID: e.ToQuestionID, EdgeType: string(e.EdgeType), Source: e.Source, Confidence: e.Confidence, ReviewStatus: e.ReviewStatus}
 			for _, id := range []string{e.FromQuestionID, e.ToQuestionID} {
 				if !discovered[id] {
 					next[id] = true
@@ -344,6 +351,7 @@ func (s *LearningService) RecommendNextQuestions(userUUID string, questionPK int
 	var attempts int64
 	if err := s.db.Model(&models.Submission{}).
 		Where("user_id = ? AND question_id = ?", userUUID, question.Id).
+		Where("status = ? OR (status = ? AND verdict = ?)", "completed", "error", "CE").
 		Count(&attempts).Error; err != nil {
 		return nil, err
 	}
@@ -357,7 +365,11 @@ func (s *LearningService) RecommendNextQuestions(userUUID string, questionPK int
 
 	passRate := 0.0
 	if attempts > 0 {
-		passRate = float64(passCount) / float64(attempts)
+		var accepted int64
+		if err := s.db.Model(&models.Submission{}).Where("user_id = ? AND question_id = ? AND status = ? AND verdict = ?", userUUID, question.Id, "completed", "AC").Count(&accepted).Error; err != nil {
+			return nil, err
+		}
+		passRate = float64(accepted) / float64(attempts)
 	}
 
 	state, msg := classifyLearningState(attempts, passCount, passRate)
@@ -416,10 +428,8 @@ func (s *LearningService) BuildUserFeedback(userUUID string, limit int) (*Learni
 		return nil, err
 	}
 
-	masteries := make([]models.UserSkillMastery, 0)
-	if err := s.db.Where("user_id = ?", userUUID).
-		Order("mastery ASC, skill_key ASC").
-		Find(&masteries).Error; err != nil {
+	masteries, err := s.conceptMasteries(userUUID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -482,25 +492,8 @@ func (s *LearningService) collectFeedbackQuestionsBySkills(targetSkills []string
 		return []LearningFeedbackQuestion{}, nil
 	}
 
-	query := s.db.Model(&models.Question{}).Where("status = ?", "published")
-	if len(targetSkills) > 0 {
-		conds := make([]string, 0, len(targetSkills))
-		args := make([]interface{}, 0, len(targetSkills))
-		for _, skill := range targetSkills {
-			skill = strings.ToLower(strings.TrimSpace(skill))
-			if skill == "" {
-				continue
-			}
-			conds = append(conds, "LOWER(tags) LIKE ?")
-			args = append(args, "%"+skill+"%")
-		}
-		if len(conds) > 0 {
-			query = query.Where(strings.Join(conds, " OR "), args...)
-		}
-	}
-
-	candidates := make([]models.Question, 0)
-	if err := query.Order("id DESC").Limit(limit * 4).Find(&candidates).Error; err != nil {
+	candidates, err := s.questionsForSkills(s.uniqueVisibleQuestions(), targetSkills)
+	if err != nil {
 		return nil, err
 	}
 
@@ -542,7 +535,7 @@ func buildFeedbackQuestionReason(tags string, targetSkills []string) string {
 		if skill == "" {
 			continue
 		}
-		if strings.Contains(strings.ToLower(tags), strings.ToLower(skill)) {
+		if exactSkillMatch(tags, skill) {
 			return "围绕薄弱知识点「" + skill + "」进行针对性练习。"
 		}
 	}
@@ -625,20 +618,30 @@ func (s *LearningService) listSolvedQuestionIDs(userUUID string) (map[string]str
 }
 
 func (s *LearningService) collectCandidates(state LearningState, currentQuestionID string, limit int) ([]recCandidate, error) {
+	var projected []recCandidate
+	var err error
+	if state == LearningStateChallenged || state == LearningStateMastered {
+		projected, err = s.conceptPathCandidates(currentQuestionID, state == LearningStateMastered, limit)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var legacy []recCandidate
 	switch state {
 	case LearningStateChallenged:
-		return s.collectPrerequisiteCandidates(currentQuestionID, limit)
+		legacy, err = s.collectPrerequisiteCandidates(currentQuestionID, limit)
 	case LearningStateMastered:
-		return s.collectMasteredCandidates(currentQuestionID, limit)
+		legacy, err = s.collectMasteredCandidates(currentQuestionID, limit)
 	default:
-		return s.collectSimilarCandidates(currentQuestionID, limit)
+		legacy, err = s.collectSimilarCandidates(currentQuestionID, limit)
 	}
+	return append(projected, legacy...), err
 }
 
 func (s *LearningService) collectPrerequisiteCandidates(currentQuestionID string, limit int) ([]recCandidate, error) {
 	edges := make([]models.QuestionRelationEdge, 0)
-	if err := s.db.Where("to_question_id = ? AND edge_type IN ?", currentQuestionID, []models.QuestionRelationEdgeType{
-		models.QuestionRelationEdgeTypePrerequisite, models.QuestionRelationEdgeTypeNextLevel,
+	if err := s.db.Where("source = ? AND review_status = ?", "manual", "approved").Where("to_question_id = ? AND edge_type IN ?", currentQuestionID, []models.QuestionRelationEdgeType{
+		models.QuestionRelationEdgeTypePrerequisite,
 	}).Order("updated_at DESC, id DESC").Limit(limit).Find(&edges).Error; err != nil {
 		return nil, err
 	}
@@ -660,8 +663,8 @@ func (s *LearningService) collectPrerequisiteCandidates(currentQuestionID string
 
 func (s *LearningService) collectMasteredCandidates(currentQuestionID string, limit int) ([]recCandidate, error) {
 	edges := make([]models.QuestionRelationEdge, 0)
-	if err := s.db.Where("from_question_id = ? AND edge_type IN ?", currentQuestionID, []models.QuestionRelationEdgeType{
-		models.QuestionRelationEdgeTypeNextLevel, models.QuestionRelationEdgeTypeSimilar,
+	if err := s.db.Where("source = ? AND review_status = ?", "manual", "approved").Where("from_question_id = ? AND edge_type IN ?", currentQuestionID, []models.QuestionRelationEdgeType{
+		models.QuestionRelationEdgeTypePrerequisite, models.QuestionRelationEdgeTypeSimilar,
 	}).Order("updated_at DESC, id DESC").Limit(limit).Find(&edges).Error; err != nil {
 		return nil, err
 	}
@@ -685,7 +688,7 @@ func (s *LearningService) collectSimilarCandidates(currentQuestionID string, lim
 	out := make([]recCandidate, 0, limit*2)
 
 	edgesOut := make([]models.QuestionRelationEdge, 0)
-	if err := s.db.Where("from_question_id = ? AND edge_type = ?", currentQuestionID, models.QuestionRelationEdgeTypeSimilar).
+	if err := s.db.Where("review_status <> ?", "rejected").Where("from_question_id = ? AND edge_type = ?", currentQuestionID, models.QuestionRelationEdgeTypeSimilar).
 		Order("updated_at DESC, id DESC").Limit(limit).Find(&edgesOut).Error; err != nil {
 		return nil, err
 	}
@@ -698,7 +701,7 @@ func (s *LearningService) collectSimilarCandidates(currentQuestionID string, lim
 	}
 
 	edgesIn := make([]models.QuestionRelationEdge, 0)
-	if err := s.db.Where("to_question_id = ? AND edge_type = ?", currentQuestionID, models.QuestionRelationEdgeTypeSimilar).
+	if err := s.db.Where("review_status <> ?", "rejected").Where("to_question_id = ? AND edge_type = ?", currentQuestionID, models.QuestionRelationEdgeTypeSimilar).
 		Order("updated_at DESC, id DESC").Limit(limit).Find(&edgesIn).Error; err != nil {
 		return nil, err
 	}
@@ -773,22 +776,16 @@ func (s *LearningService) buildTagFallbackRecommendations(current models.Questio
 		return []LearningRecommendation{}, nil
 	}
 
-	tokens := splitTags(current.Tags)
+	tokens := []string{}
+	if err := s.db.Table("question_concept qc").Select("c.name").Joins("JOIN knowledge_concept c ON c.id = qc.concept_id").Where("qc.question_id = ? AND qc.review_status <> ?", current.Id, "rejected").Pluck("c.name", &tokens).Error; err != nil {
+		return nil, err
+	}
 	if len(tokens) == 0 {
 		return []LearningRecommendation{}, nil
 	}
 
-	query := s.uniqueVisibleQuestions().Where("id <> ?", current.Id)
-	conds := make([]string, 0, len(tokens))
-	args := make([]interface{}, 0, len(tokens))
-	for _, t := range tokens {
-		conds = append(conds, "tags LIKE ?")
-		args = append(args, "%"+t+"%")
-	}
-	query = query.Where(strings.Join(conds, " OR "), args...)
-
-	candidates := make([]models.Question, 0)
-	if err := query.Order("id DESC").Limit(limit * 3).Find(&candidates).Error; err != nil {
+	candidates, err := s.questionsForSkills(s.uniqueVisibleQuestions().Where("id <> ?", current.Id), tokens)
+	if err != nil {
 		return nil, err
 	}
 
@@ -810,36 +807,20 @@ func (s *LearningService) buildTagFallbackRecommendations(current models.Questio
 			Title:      q.Title,
 			Difficulty: q.Difficulty,
 			Tags:       q.Tags,
-			EdgeType:   "TAG_MATCH",
-			Reason:     "按标签相似度扩展练习范围。",
+			EdgeType:   "CONCEPT_MATCH",
+			Reason:     "根据共同的知识概念扩展练习范围。",
 		})
 	}
 
 	return out, nil
 }
 
-func splitTags(tags string) []string {
-	fields := strings.FieldsFunc(tags, func(r rune) bool {
-		switch r {
-		case ',', '，', ';', '；', '|', '/', '\\', ' ':
+func splitTags(tags string) []string { return models.SkillTokens(tags) }
+func exactSkillMatch(tags, skill string) bool {
+	for _, token := range models.SkillTokens(tags) {
+		if token == models.NormalizeSkill(skill) {
 			return true
-		default:
-			return false
 		}
-	})
-
-	seen := make(map[string]struct{}, len(fields))
-	out := make([]string, 0, len(fields))
-	for _, f := range fields {
-		token := strings.ToLower(strings.TrimSpace(f))
-		if token == "" {
-			continue
-		}
-		if _, ok := seen[token]; ok {
-			continue
-		}
-		seen[token] = struct{}{}
-		out = append(out, token)
 	}
-	return out
+	return false
 }

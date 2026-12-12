@@ -21,7 +21,7 @@ func TestIndexExactTagFilterAndInputLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&models.Question{}); err != nil {
+	if err = db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}); err != nil {
 		t.Fatal(err)
 	}
 	rows := []models.Question{
@@ -59,7 +59,7 @@ func TestShowMissingQuestionDoesNotPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&models.Question{}); err != nil {
+	if err = db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}); err != nil {
 		t.Fatal(err)
 	}
 	r := gin.New()
@@ -77,7 +77,7 @@ func TestUpdateExplicitEmptyTagsAndContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&models.Question{}, &models.QuestionRelationEdge{}); err != nil {
+	if err = db.AutoMigrate(&models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.QuestionRelationEdge{}); err != nil {
 		t.Fatal(err)
 	}
 	q := models.Question{QuestionId: "q1", Title: "Title", Content: "original", Tags: "array", Status: "published"}

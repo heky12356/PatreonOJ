@@ -91,9 +91,19 @@ func (s *LearningService) BuildTagGraph(tag, query string, page, size int) (*Tag
 		result.Truncated = true
 		edges = edges[:2000]
 	}
+	seen := map[string]bool{}
 	for _, e := range edges {
+		if e.ReviewStatus == "rejected" {
+			continue
+		}
+		e.EdgeType = e.EffectiveType()
+		key := e.FromQuestionID + "|" + e.ToQuestionID + "|" + string(e.EdgeType)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		if e.EdgeType.Valid() {
-			result.Edges = append(result.Edges, QuestionGraphEdge{FromQuestionID: e.FromQuestionID, ToQuestionID: e.ToQuestionID, EdgeType: string(e.EdgeType)})
+			result.Edges = append(result.Edges, QuestionGraphEdge{FromQuestionID: e.FromQuestionID, ToQuestionID: e.ToQuestionID, EdgeType: string(e.EdgeType), Source: e.Source, Confidence: e.Confidence, ReviewStatus: e.ReviewStatus})
 		}
 	}
 	return result, nil

@@ -3,9 +3,7 @@ package assessment
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
-	"unicode"
 	"time"
 
 	"patreonoj/internal/models"
@@ -25,88 +23,31 @@ func NewAssessmentService(db *gorm.DB) *AssessmentService {
 	return &AssessmentService{DB: db}
 }
 
-// UpdateUserMasteryBasedOnResult updates skill mastery after an accepted submission.
+// Deprecated: compatibility for local demo callers without a submission ID.
+// Production judging uses RecordSubmission to preserve WA and attempt evidence.
 func (s *AssessmentService) UpdateUserMasteryBasedOnResult(userID string, questionID int, isCorrect bool) error {
+	if !isCorrect {
+		return errors.New("a submission ID is required for incorrect-result evidence")
+	}
 	userID = strings.TrimSpace(userID)
-	if !isCorrect || userID == "" || questionID <= 0 {
-		return nil
+	if s == nil || s.DB == nil || userID == "" || questionID <= 0 {
+		return errors.New("invalid assessment input")
 	}
-	if s == nil || s.DB == nil {
-		return errors.New("assessment database is not initialized")
-	}
-
-	var question models.Question
-	if err := s.DB.Where("id = ?", questionID).First(&question).Error; err != nil {
-		return fmt.Errorf("load question for mastery update: %w", err)
-	}
-
-	skills := parseSkillKeys(question.Tags)
-	if len(skills) == 0 {
-		return nil
-	}
-
-	factor := difficultyFactor(question.Difficulty)
 	return s.DB.Transaction(func(tx *gorm.DB) error {
-		for _, skill := range skills {
-			if err := updateSkillMastery(tx, userID, skill, factor); err != nil {
-				return err
-			}
+		var q models.Question
+		if err := tx.First(&q, questionID).Error; err != nil {
+			return err
 		}
-		return nil
+		solve := models.UserSolvedQuestion{UserUUID: userID, QuestionID: questionID, SolvedAt: time.Now()}
+		inserted := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&solve)
+		if inserted.Error != nil {
+			return inserted.Error
+		}
+		if inserted.RowsAffected == 0 {
+			return nil
+		}
+		return NewAssessmentService(tx).RecordSubmission(models.Submission{ID: fmt.Sprintf("legacy-api:%s:%d", userID, questionID), UserID: userID, QuestionID: questionID, Verdict: "AC", UpdatedAt: solve.SolvedAt}, true)
 	})
-}
-
-func updateSkillMastery(tx *gorm.DB, userID string, skillKey string, difficultyFactor float64) error {
-	factor := clamp01(masteryLearningRate * maxFloat(difficultyFactor, 0))
-	mastery := models.UserSkillMastery{UserID: userID, SkillKey: skillKey, Mastery: factor}
-	return tx.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "user_id"}, {Name: "skill_key"}},
-		DoUpdates: clause.Assignments(map[string]interface{}{
-			"mastery": gorm.Expr("CASE WHEN mastery < 0 THEN ? WHEN mastery > 1 THEN 1 ELSE mastery + ? * (1 - mastery) END", factor, factor),
-			"updated_at": time.Now(),
-		}),
-	}).Create(&mastery).Error
-}
-
-func nextMastery(current float64, difficultyFactor float64) float64 {
-	current = clamp01(current)
-	difficultyFactor = maxFloat(difficultyFactor, 0)
-	next := current + masteryLearningRate*(1-current)*difficultyFactor
-	return clamp01(next)
-}
-
-func parseSkillKeys(tags string) []string {
-	fields := strings.FieldsFunc(tags, func(r rune) bool {
-		switch r {
-		case ',', '，', ';', '；', '|', '/', '\\':
-			return true
-		default:
-			return unicode.IsSpace(r)
-		}
-	})
-
-	seen := make(map[string]struct{}, len(fields))
-	out := make([]string, 0, len(fields))
-	for _, field := range fields {
-		key := normalizeSkillKey(field)
-		if key == "" {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, key)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func normalizeSkillKey(name string) string {
-	name = strings.TrimSpace(name)
-	name = strings.ReplaceAll(name, "\u3000", " ")
-	name = strings.Join(strings.Fields(name), " ")
-	return strings.ToLower(name)
 }
 
 func difficultyFactor(difficulty string) float64 {
@@ -130,11 +71,4 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
-}
-
-func maxFloat(a float64, b float64) float64 {
-	if a > b {
-		return a
-	}
-	return b
 }
