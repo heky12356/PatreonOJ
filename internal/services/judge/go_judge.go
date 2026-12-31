@@ -161,13 +161,19 @@ func (c *GoJudgeClient) DebugContext(ctx context.Context, code, language, input 
 		verdict = "OK"
 	}
 	result := &DebugResult{Verdict: verdict, Stdout: r.Files["stdout"], Stderr: r.Files["stderr"], RuntimeMS: int64(r.Time / 1000000), MemoryKB: int64(r.Memory / 1024), ExitCode: r.ExitStatus}
-	if expected != nil && verdict == "OK" {
-		result.Comparison = "mismatch"
-		if normalizeOutput(result.Stdout) == normalizeOutput(*expected) {
-			result.Comparison = "match"
-		}
-	}
+	applyDebugComparison(result, expected)
 	return result, nil
+}
+
+// applyDebugComparison 在自测运行正常且提供预期输出时计算输出比对结果。
+func applyDebugComparison(result *DebugResult, expected *string) {
+	if result == nil || expected == nil || result.Verdict != "OK" {
+		return
+	}
+	result.Comparison = "mismatch"
+	if normalizeOutput(result.Stdout) == normalizeOutput(*expected) {
+		result.Comparison = "match"
+	}
 }
 
 func judgeFiles(input *string) []*CmdFile {

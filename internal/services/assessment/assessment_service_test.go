@@ -1,12 +1,12 @@
 package assessment
 
 import (
-"patreonoj/internal/testcatalog"
 	"fmt"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"math"
 	"patreonoj/internal/models"
+	"patreonoj/internal/testcatalog"
 	"testing"
 	"time"
 )
@@ -22,8 +22,8 @@ func newAssessmentTestDB(t *testing.T) *gorm.DB {
 	}
 	sql, _ := db.DB()
 	t.Cleanup(func() { sql.Close() })
-	testcatalog.Install(t,db)
- return db
+	testcatalog.Install(t, db)
+	return db
 }
 
 func TestEvidenceRepeatedACAndWorkerRetry(t *testing.T) {

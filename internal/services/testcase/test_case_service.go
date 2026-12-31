@@ -77,7 +77,7 @@ func (s *TestCaseService) GetByQuestionID(questionID int) ([]models.TestCase, mo
 	}
 
 	var testCases []models.TestCase
-	if err := s.db.Where("question_id = ?", question.Id).Order("id ASC").Find(&testCases).Error; err != nil {
+	if err := s.db.Where("question_id = ?", question.Id).Order("ordinal ASC, id ASC").Find(&testCases).Error; err != nil {
 		return nil, models.Question{}, err
 	}
 
@@ -183,14 +183,24 @@ func (s *TestCaseService) getQuestionByID(questionID int) (models.Question, erro
 
 func (s *TestCaseService) getQuestionByQuestionID(questionID string) (models.Question, error) {
 	var questions []models.Question
-	if err := s.db.Where("question_id = ?", questionID).Limit(2).Find(&questions).Error; err != nil {
+	if err := s.db.Where("question_id = ?", questionID).Order("id ASC").Find(&questions).Error; err != nil {
 		return models.Question{}, err
 	}
 	if len(questions) == 0 {
 		return models.Question{}, ErrTestCaseQuestionNotFound
 	}
 	if len(questions) > 1 {
-		return models.Question{}, ErrTestCaseQuestionAmbiguous
+		// 同题号存在未发布草稿时，若已发布版本恰好唯一则采用正式题
+		var published []models.Question
+		for _, q := range questions {
+			if q.Status == "published" {
+				published = append(published, q)
+			}
+		}
+		if len(published) != 1 {
+			return models.Question{}, ErrTestCaseQuestionAmbiguous
+		}
+		return published[0], nil
 	}
 	return questions[0], nil
 }
@@ -248,7 +258,7 @@ func normalizeTestCaseKey(key string) string { return strings.TrimLeft(strings.T
 
 func (s *TestCaseService) listByQuery(query *gorm.DB) ([]models.TestCase, error) {
 	var testCases []models.TestCase
-	if err := query.Order("id ASC").Find(&testCases).Error; err != nil {
+	if err := query.Order("ordinal ASC, id ASC").Find(&testCases).Error; err != nil {
 		return nil, err
 	}
 	return testCases, nil

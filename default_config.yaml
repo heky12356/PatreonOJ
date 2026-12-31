@@ -68,6 +68,20 @@ graph_database:
     password: "password"
     database: "neo4j"  # 使用默认数据库，避免版本兼容问题
 
+# 头像与 Gravatar 配置
+avatar:
+  cache_prefix: "avatar_cache/" # OSS 私有头像缓存前缀（重启与多实例共享，勿设为公开读）
+  gravatar:
+    base_url: "https://gravatar.com/avatar" # 可切换兼容镜像源，例如 https://cravatar.com/avatar
+    proxy_url: "" # 可选代理地址，例如 http://127.0.0.1:10808；留空则沿用环境变量 HTTP_PROXY/HTTPS_PROXY
+    hash_algorithm: "sha256" # 支持 sha256 或 md5；sha256 失败且 md5 成功时会自动更新配置
+    fallback_to_md5: true # 使用 sha256 拉取遇到 400/404/422 时，自动尝试用 md5 重试并记忆结果
+    timeout_seconds: 5 # 单次拉取超时时间（秒）
+    rating: "g" # 头像内容分级：g / pg / r / x
+    fresh_ttl: 3600 # 缓存新鲜期（秒，默认 1 小时，期间直接返回缓存）
+    stale_ttl: 86400 # 过期宽限期（秒，默认 24 小时，期间先返回旧缓存并后台校验变化）
+    error_ttl: 60 # 拉取失败后的短缓存时间（秒）
+
 # 日志配置
 log:
   level: "info"  # debug, info, warn, error

@@ -6,7 +6,7 @@ type Question struct {
 	QuestionId string `gorm:"type:varchar(64);not null;index:idx_question_business_id" json:"question_id"`
 
 	Title      string `gorm:"not null" json:"title"`
-	Content    string `gorm:"type:text" json:"content"`
+	Content    string `gorm:"type:mediumtext" json:"content"`
 	Difficulty string `json:"difficulty"`
 
 	TimeLimit   int `gorm:"default:2000" json:"time_limit"`
@@ -24,8 +24,11 @@ type Question struct {
 }
 
 type TestCase struct {
-	ID         uint `gorm:"primaryKey"`
-	QuestionID int  `json:"question_id" gorm:"index"`
+	ID         uint   `gorm:"primaryKey" json:"id"`
+	QuestionID int    `json:"question_id" gorm:"index"`
+	Ordinal    int    `json:"ordinal"`
+	Name       string `gorm:"type:varchar(64)" json:"name,omitempty"`
+	Note       string `gorm:"type:varchar(255)" json:"note,omitempty"`
 
 	InputKey   string `json:"input_key" gorm:"type:varchar(255)"`
 	OutputKey  string `json:"output_key" gorm:"type:varchar(255)"`

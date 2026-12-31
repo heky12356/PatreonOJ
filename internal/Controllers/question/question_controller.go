@@ -27,6 +27,29 @@ func NewQuestionController(db *gorm.DB, edgeBuilder questionsvc.QuestionEdgeBuil
 	}
 }
 
+// 解析并校验重复查询参数（如多个 tag 或多个 concept），限制单值长度与最大组合数量
+func parseMultiQueryValues(values []string, maxCount int) ([]string, bool) {
+	var cleaned []string
+	seen := make(map[string]struct{}, len(values))
+	for _, raw := range values {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		if len([]rune(item)) > 128 {
+			return nil, false
+		}
+		if _, exists := seen[item]; !exists {
+			seen[item] = struct{}{}
+			cleaned = append(cleaned, item)
+		}
+	}
+	if len(cleaned) > maxCount {
+		return nil, false
+	}
+	return cleaned, true
+}
+
 func (con *QuestionController) Index(c *gin.Context) {
 	pageIdx, pageSize, err := shared.ParsePageSizeQuery(c, "pageIdx", "pageSize", 1, 3, 100)
 	if err != nil {
@@ -36,9 +59,10 @@ func (con *QuestionController) Index(c *gin.Context) {
 
 	q := c.DefaultQuery("q", "%")
 	difficult := c.DefaultQuery("difficult", "")
-	tag := strings.TrimSpace(c.Query("tag"))
-	if len([]rune(tag)) > 128 {
-		shared.APIError(c, http.StatusBadRequest, "tag is too long")
+	tags, okTag := parseMultiQueryValues(c.QueryArray("tag"), 20)
+	concepts, okConcept := parseMultiQueryValues(c.QueryArray("concept"), 20)
+	if !okTag || !okConcept {
+		shared.APIError(c, http.StatusBadRequest, "tag or concept is too long or too many")
 		return
 	}
 	isAdmin := false
@@ -47,17 +71,28 @@ func (con *QuestionController) Index(c *gin.Context) {
 		isAdmin = util.UserInstance.HasPermission(user.(models.User), "admin")
 	}
 
-	result, err := con.service.ListFiltered(q, difficult, tag, isAdmin, pageIdx, pageSize, c.Query("unclassified") == "true")
+	status := strings.TrimSpace(c.Query("status"))
+	if status != "" && status != "published" && status != "draft" {
+		shared.APIError(c, http.StatusBadRequest, "invalid question status")
+		return
+	}
+	result, err := con.service.Search(questionsvc.QuestionFilters{
+		Query: q, Difficulty: difficult, Tags: tags, Concepts: concepts,
+		Status: status, Unclassified: c.Query("unclassified") == "true",
+		Duplicate: c.Query("duplicate") == "true",
+	}, isAdmin, pageIdx, pageSize)
 	if err != nil {
 		shared.APIError(c, http.StatusInternalServerError, "query question failed")
 		return
 	}
 
 	shared.APIOK(c, http.StatusOK, "ok", gin.H{
-		"result":   result.Result,
-		"pageIdx":  result.PageIdx,
-		"pageSize": result.PageSize,
-		"totalCnt": result.TotalCnt,
+		"result":           result.Result,
+		"concept_ids":      result.ConceptIDs,
+		"duplicate_counts": result.DuplicateCounts,
+		"pageIdx":          result.PageIdx,
+		"pageSize":         result.PageSize,
+		"totalCnt":         result.TotalCnt,
 	})
 }
 
@@ -115,6 +150,11 @@ func (con *QuestionController) Store(c *gin.Context) {
 		shared.APIError(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	var dupErr *questionsvc.DuplicatePublishedError
+	if errors.As(err, &dupErr) {
+		shared.APIError(c, http.StatusConflict, dupErr.Error())
+		return
+	}
 	if err != nil {
 		shared.APIError(c, http.StatusInternalServerError, "create question failed: "+err.Error())
 		return
@@ -138,6 +178,11 @@ func (con *QuestionController) Show(c *gin.Context) {
 	question, err := con.service.GetByID(id)
 	if errors.Is(err, questionsvc.ErrQuestionRecordNotFound) {
 		shared.APIError(c, http.StatusNotFound, "question not found")
+		return
+	}
+	var dupErr *questionsvc.DuplicatePublishedError
+	if errors.As(err, &dupErr) {
+		shared.APIError(c, http.StatusConflict, dupErr.Error())
 		return
 	}
 	if err != nil {
@@ -186,6 +231,11 @@ func (con *QuestionController) Update(c *gin.Context) {
 		shared.APIError(c, http.StatusNotFound, "question not found")
 		return
 	}
+	var dupErr *questionsvc.DuplicatePublishedError
+	if errors.As(err, &dupErr) {
+		shared.APIError(c, http.StatusConflict, dupErr.Error())
+		return
+	}
 	if err != nil {
 		shared.APIError(c, http.StatusInternalServerError, "update question failed: "+err.Error())
 		return
@@ -218,6 +268,11 @@ func (con *QuestionController) DeleteProblem(c *gin.Context) {
 	}
 	if errors.Is(err, questionsvc.ErrQuestionRecordNotFound) {
 		shared.APIError(c, http.StatusNotFound, "question not found")
+		return
+	}
+	var dupErr *questionsvc.DuplicatePublishedError
+	if errors.As(err, &dupErr) {
+		shared.APIError(c, http.StatusConflict, dupErr.Error())
 		return
 	}
 	if err != nil {

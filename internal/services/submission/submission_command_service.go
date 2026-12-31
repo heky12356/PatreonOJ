@@ -72,16 +72,27 @@ func (s *SubmissionCommandService) CreateSubmissionContext(ctx context.Context, 
 	query := db.Where("id = ?", questionPK)
 	if questionPK <= 0 {
 		var matches []models.Question
-		if err := db.Where("question_id = ?", strings.TrimSpace(questionID)).Order("id ASC").Limit(2).Find(&matches).Error; err != nil {
+		if err := db.Where("question_id = ?", strings.TrimSpace(questionID)).Order("id ASC").Find(&matches).Error; err != nil {
 			return nil, err
 		}
 		if len(matches) == 0 {
 			return nil, ErrSubmissionQuestionNotFound
 		}
-		if len(matches) != 1 {
-			return nil, ErrSubmissionQuestionAmbiguous
+		selected := matches[0]
+		if len(matches) > 1 {
+			// 同题号存在草稿副本时，若已发布版本恰好唯一则自动命中正式题
+			var published []models.Question
+			for _, m := range matches {
+				if m.Status == "published" {
+					published = append(published, m)
+				}
+			}
+			if len(published) != 1 {
+				return nil, ErrSubmissionQuestionAmbiguous
+			}
+			selected = published[0]
 		}
-		query = db.Where("id = ?", matches[0].Id)
+		query = db.Where("id = ?", selected.Id)
 	}
 	if err := query.First(&question).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

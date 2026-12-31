@@ -1,12 +1,13 @@
 package judge
 
 import (
-"patreonoj/internal/testcatalog"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"patreonoj/internal/testcatalog"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestJudgeWAThenACRepeatedACAndRetry(t *testing.T) {
 	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.Question{}, &models.TestCase{}, &models.Submission{}, &models.UserSolvedQuestion{}); err != nil {
 		t.Fatal(err)
 	}
- testcatalog.Install(t,db)
+	testcatalog.Install(t, db)
 	sql, _ := db.DB()
 	sql.SetMaxOpenConns(1)
 	t.Cleanup(func() { sql.Close() })
@@ -129,5 +130,73 @@ func TestJudgeWAThenACRepeatedACAndRetry(t *testing.T) {
 	db.Model(&models.LearningEvidence{}).Where("user_id = ?", "other").Count(&events)
 	if solves != 0 || events != 0 {
 		t.Fatal("solve/evidence escaped rollback")
+	}
+}
+
+// TestVerifySolutionContextDoesNotPolluteUserRecords 确保题包导入时的参考标程自检不会向提交表、解题通过表或能力画像表写入任何用户记录
+func TestVerifySolutionContextDoesNotPolluteUserRecords(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.Question{}, &models.TestCase{}, &models.Submission{}, &models.UserSolvedQuestion{}); err != nil {
+		t.Fatal(err)
+	}
+	testcatalog.Install(t, db)
+	sqlDB, _ := db.DB()
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { sqlDB.Close() })
+
+	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data := "1 2\n"
+		if strings.HasSuffix(r.URL.Path, "output") {
+			data = "3\n"
+		}
+		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("ETag", "\"test\"")
+		w.Header().Set("Last-Modified", "Sat, 12 Dec 2026 00:00:00 GMT")
+		if r.Method != "HEAD" {
+			fmt.Fprint(w, data)
+		}
+	}))
+	defer objects.Close()
+
+	sandbox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]CmdResponse{{Status: "Accepted", ExitStatus: 0, Time: 2_000_000, Files: map[string]string{"stdout": "3\n"}}})
+	}))
+	defer sandbox.Close()
+
+	store, err := oss.NewOSSClient(objects.URL, "", "access", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewJudgeService(&config.JudgeConfig{
+		Mode:    "remote",
+		Timeout: 5,
+		GoJudge: config.GoJudgeConfig{Enabled: true, APIURL: sandbox.URL + "/run", MaxTime: 2000, MaxMemory: 256},
+	}, db, store, "bucket", nil)
+
+	q := models.Question{QuestionId: "LQ9999", Title: "无状态自检测试", Tags: "数组", Difficulty: "简单", Status: "draft"}
+	if err := db.Create(&q).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.TestCase{QuestionID: q.Id, InputKey: "input", OutputKey: "output"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	results, verdict, err := svc.VerifySolutionContext(context.Background(), q.Id, "print(3)", "python")
+	if err != nil {
+		t.Fatalf("VerifySolutionContext 失败: %v", err)
+	}
+	if verdict != "AC" || len(results) != 1 || !results[0].IsCorrect {
+		t.Fatalf("预期自检 AC，实际 verdict=%s results=%+v", verdict, results)
+	}
+
+	for _, model := range []any{&models.Submission{}, &models.UserSolvedQuestion{}, &models.LearningEvidence{}, &models.UserSkillState{}} {
+		var n int64
+		if err := db.Model(model).Count(&n).Error; err != nil || n != 0 {
+			t.Fatalf("无状态标程自检不应写入 %T，实际行数=%d err=%v", model, n, err)
+		}
 	}
 }

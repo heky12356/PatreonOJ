@@ -1,0 +1,20 @@
+services:
+  api:
+    environment:
+      OJ_TAGGER_URL: http://tagger:8091
+      OJ_TAGGER_MODEL_VERSION: ${OJ_TAGGER_MODEL_VERSION:-}
+      OJ_TAGGER_CATALOG_VERSION: ${OJ_TAGGER_CATALOG_VERSION:-}
+      OJ_TAGGER_PREPROCESSING_VERSION: ${OJ_TAGGER_PREPROCESSING_VERSION:-}
+  tagger:
+    build:
+      context: ../ml/oj-tagger
+    profiles: [tagger]
+    environment:
+      MODEL_DIR: /models
+    volumes:
+      - ${OJ_TAGGER_MODEL_DIR:?Set evaluated model directory}:/models:ro
+    networks: [app]
+    mem_limit: 1g
+    cpus: 0.75
+    pids_limit: 64
+    restart: "no"

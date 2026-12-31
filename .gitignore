@@ -3,8 +3,16 @@ doce
 tip.md
 config.yaml
 main.exe
+*.exe
+*.db
+*.sqlite*
 cmd/test_flow
 .gocache
+/.tmpcheck/
+/sandbox/
 .env
 .env.*
+*.local
 deploy/compose.env
+docs/zip-import-design.md
+docs/question-schema.md

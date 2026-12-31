@@ -20,6 +20,7 @@ import (
 	debugsvc "patreonoj/internal/services/debug"
 	"patreonoj/internal/services/judge"
 	questionsvc "patreonoj/internal/services/question"
+	usersvc "patreonoj/internal/services/user"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -37,12 +38,7 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 	testCaseCtrl := admintestcase.NewTestCaseController(models.DB, ossClient)
 
 	r.Use(middleware.LoadCurrentUser(models.DB))
-	var debugRunner debugsvc.Runner
-	if config.GlobalConfig.Judge.GoJudge.Enabled {
-		client := judge.NewGoJudgeClient(config.GlobalConfig.Judge.GoJudge.APIURL, 120)
-		client.Token = config.GlobalConfig.Judge.GoJudge.Token
-		debugRunner = client
-	}
+	debugRunner := judge.NewDebugRunner(&config.GlobalConfig.Judge)
 	var sampleObjects debugsvc.ObjectStore
 	if ossClient != nil {
 		sampleObjects = ossClient
@@ -84,6 +80,13 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 		authUserRouter.PUT("/update/:id", userCtrl.Update)
 	}
 
+	bucket := config.GlobalConfig.OSS.BucketName
+	if bucket == "" {
+		bucket = "patreon-oj-cases"
+	}
+	avatarSvc := usersvc.NewAvatarServiceWithConfig(models.DB, ossClient, bucket, config.GlobalConfig.Avatar)
+	userCtrl.SetAvatarInvalidator(avatarSvc.Invalidate)
+
 	userRouter := r.Group("/user")
 	{
 		throttle := middleware.AuthThrottle(config.GlobalConfig.Server.AuthMaxConcurrent, config.GlobalConfig.Server.AuthRequestsPerMinute)
@@ -92,6 +95,7 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 		// 获取用户详细
 		userRouter.GET("/:id/public", userCtrl.GetProfilePublic)
 		userRouter.GET("/:id/home", userCtrl.Home)
+		userRouter.GET("/:id/avatar", adminuser.AvatarHandlerWithService(avatarSvc))
 	}
 
 	// 查询提交记录
@@ -114,16 +118,33 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 		learningRouter.GET("/map", learningCtrl.GlobalMap)
 		learningRouter.GET("/map/concepts/:key/questions", learningCtrl.BranchQuestions)
 		learningRouter.GET("/tags", learningCtrl.Tags)
+		learningRouter.GET("/tags/admin", middleware.RequirePermission("admin"), learningCtrl.AdminTags)
 		learningRouter.GET("/graph", learningCtrl.TagGraph)
 		learningRouter.GET("/users/:uuid/feedback", learningCtrl.GetUserFeedback)
 		learningRouter.GET("/users/:uuid/questions/:id/recommendations", learningCtrl.RecommendByQuestion)
 		learningRouter.GET("/questions/:id/graph", learningCtrl.GetQuestionGraph)
 	}
 
+	var packageStore questionsvc.ArchiveStore
+	var assetReader adminquestion.AssetReader
+	if ossClient != nil {
+		packageStore = ossClient
+		assetReader = ossClient
+	}
+	var solutionVerifier questionsvc.SolutionVerifier
+	if js := submissionCtrl.JudgeService(); js != nil {
+		solutionVerifier = &questionsvc.JudgeSolutionVerifier{
+			DB:           models.DB,
+			JudgeService: js,
+		}
+	}
+	importJobSvc := questionsvc.NewImportJobService(models.DB, packageStore, bucket, solutionVerifier)
+
 	questionRouter := r.Group("/question")
 	{
 		questionRouter.GET("/", questionCtrl.Index)
 		questionRouter.GET("/new", questionCtrl.GetNewProblems)
+		questionRouter.GET("/:id/assets/:name", questionCtrl.AssetHandler(assetReader, bucket))
 		questionRouter.GET("/:id", questionCtrl.Show)
 	}
 
@@ -131,6 +152,13 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 	{
 		questionAuthRouter.GET("/:id/concepts", questionCtrl.Selection)
 		questionAuthRouter.PUT("/:id/reference", learningCtrl.Reference)
+		questionAuthRouter.POST("/import/preview", questionCtrl.PreviewImportHandler(importJobSvc))
+		questionAuthRouter.POST("/import/jobs", questionCtrl.StartImportJobHandler(importJobSvc))
+		questionAuthRouter.GET("/import/jobs/:id", questionCtrl.GetImportJobHandler(importJobSvc))
+		questionAuthRouter.POST("/import/jobs/:id/pause", questionCtrl.PauseImportJobHandler(importJobSvc))
+		questionAuthRouter.POST("/import/jobs/:id/resume", questionCtrl.ResumeImportJobHandler(importJobSvc))
+		questionAuthRouter.POST("/import/jobs/:id/cancel", questionCtrl.CancelImportJobHandler(importJobSvc))
+		questionAuthRouter.POST("/import", questionCtrl.ArchiveHandler(false, packageStore, bucket))
 		questionAuthRouter.POST("/", questionCtrl.Store)
 		questionAuthRouter.POST("/:id", questionCtrl.Update)
 		questionAuthRouter.DELETE("/delete", questionCtrl.DeleteProblem)
@@ -174,10 +202,18 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 		}
 	}
 	return func(ctx context.Context) error {
+		importErr := importJobSvc.Shutdown(ctx)
 		debugErr := debugService.Shutdown(ctx)
+		avatarErr := avatarSvc.Shutdown(ctx)
 		if err := submissionCtrl.Shutdown(ctx); err != nil {
 			return err
 		}
-		return debugErr
+		if importErr != nil {
+			return importErr
+		}
+		if debugErr != nil {
+			return debugErr
+		}
+		return avatarErr
 	}
 }

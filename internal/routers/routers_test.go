@@ -78,12 +78,24 @@ func TestUserRoutesAndSessionLogout(t *testing.T) {
 		t.Fatal("missing secure session cookie")
 	}
 	cookie := cookies[0]
+	w = request("GET", "/user/owner-uuid/avatar", "", nil)
+	if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || w.Header().Get("Location") != "" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("unexpected public avatar response: %d %v", w.Code, w.Header())
+	}
 	for _, tc := range []struct {
 		method, path, body string
 		cookie             *http.Cookie
 		want               int
 	}{
 		{"GET", "/healthz", "", nil, 200},
+		{"GET", "/learning/tags/admin", "", nil, 401},
+		{"GET", "/learning/tags/admin", "", cookie, 403},
+		{"GET", "/learning/tags/admin", "", &http.Cookie{Name: "session_id", Value: "admin-session"}, 200},
+		{"GET", "/question/?status=invalid", "", nil, 400},
+		{"POST", "/question/import/preview", "", nil, 401},
+		{"POST", "/question/import", "", cookie, 403},
+		{"POST", "/question/import/preview", "", cookie, 403},
+		{"POST", "/question/import", "", &http.Cookie{Name: "session_id", Value: "admin-session"}, 400},
 		{"GET", "/learning/concepts", "", nil, 200},
 		{"POST", "/learning/concepts", `{"name":"数组"}`, nil, 401},
 		{"POST", "/learning/concepts", `{"name":"数组"}`, cookie, 403},
@@ -94,6 +106,11 @@ func TestUserRoutesAndSessionLogout(t *testing.T) {
 		{"POST", "/learning/concept-edges", `{}`, cookie, 403},
 		{"PUT", "/learning/concepts/1/questions", `{}`, cookie, 403},
 		{"GET", "/user/owner-uuid", "", cookie, 200},
+		{"GET", "/user/unknown/avatar", "", nil, 404},
+		{"PUT", "/user/owner-uuid", `{"gravatar_enabled":true}`, nil, 401},
+		{"PUT", "/user/owner-uuid", `{"gravatar_enabled":true}`, &http.Cookie{Name: "session_id", Value: "admin-session"}, 403},
+		{"PUT", "/user/owner-uuid", `{"gravatar_enabled":true}`, cookie, 200},
+		{"PUT", "/user/owner-uuid", `{"gravatar_enabled":false}`, cookie, 200},
 		{"GET", "/user/other-uuid", "", cookie, 403},
 		{"PUT", "/user/owner-uuid", `{"nickname":"updated"}`, cookie, 200},
 		{"PUT", "/user/other-uuid", `{"nickname":"hijacked"}`, cookie, 403},
@@ -124,7 +141,7 @@ func TestUserRoutesAndSessionLogout(t *testing.T) {
 		}
 	}
 	w = request("GET", "/user/1/public", "", nil)
-	if w.Code != 200 || strings.Contains(w.Body.String(), "email") {
+	if w.Code != 200 || strings.Contains(w.Body.String(), "email") || strings.Contains(w.Body.String(), "gravatar_enabled") {
 		t.Fatalf("public profile leaks email: %s", w.Body)
 	}
 	w = request("POST", "/user/logout", "", cookie)

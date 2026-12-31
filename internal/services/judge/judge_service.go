@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -41,11 +40,12 @@ func NewJudgeService(cfg *config.JudgeConfig, db *gorm.DB, ossClient *oss.OSS, o
 	if timeout <= 0 {
 		timeout = 15
 	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
 	service := &JudgeService{DB: db, Config: cfg, OSSClient: ossClient, OSSBucket: ossBucket, AssessmentService: assessmentService, HTTPClient: &http.Client{Timeout: time.Duration(timeout) * time.Second}}
-	if cfg.Local.Enabled {
+	if (mode == "local" || mode == "") && cfg.Local.Enabled {
 		service.LocalJudgeService = NewLocalJudgeService(&cfg.Local)
 	}
-	if cfg.GoJudge.Enabled {
+	if (mode == "remote" || mode == "") && cfg.GoJudge.Enabled {
 		service.GoJudgeClient = NewGoJudgeClient(cfg.GoJudge.APIURL, timeout)
 		service.GoJudgeClient.Token = cfg.GoJudge.Token
 	}
@@ -54,6 +54,72 @@ func NewJudgeService(cfg *config.JudgeConfig, db *gorm.DB, ossClient *oss.OSS, o
 
 func (js *JudgeService) JudgeCode(submission *models.Submission) error {
 	return js.JudgeCodeContext(context.Background(), submission)
+}
+
+// VerifySolutionContext 在评测沙箱中针对指定题目的全部测试用例无状态运行参考代码，不写入提交表，也不更新任何用户的解题与能力记录
+func (js *JudgeService) VerifySolutionContext(ctx context.Context, questionPK int, code, language string) ([]models.TestCaseResult, string, error) {
+	if js == nil || js.DB == nil || js.Config == nil {
+		return nil, "", errors.New("judge service is not configured")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	var question models.Question
+	if err := js.DB.WithContext(ctx).Where("id = ?", questionPK).First(&question).Error; err != nil {
+		return nil, "", fmt.Errorf("load question: %w", err)
+	}
+	testCases, err := js.getTestCasesContext(ctx, questionPK)
+	if err != nil {
+		return nil, "", err
+	}
+	lang := strings.ToLower(strings.TrimSpace(language))
+	if lang == "" {
+		lang = js.detectLanguage(code)
+	}
+	if lang != "go" && lang != "cpp" && lang != "python" && lang != "java" {
+		return nil, "", fmt.Errorf("unsupported language: %s", lang)
+	}
+	inputs, expected := make([]string, 0, len(testCases)), make([]string, 0, len(testCases))
+	totalBytes := 0
+	for _, tc := range testCases {
+		in, out, err := js.loadTestCaseIO(ctx, tc)
+		if err != nil {
+			return nil, "", err
+		}
+		totalBytes += len(in) + len(out)
+		if totalBytes > 64*1024*1024 {
+			return nil, "", errors.New("testcase input/output exceeds submission size limit")
+		}
+		inputs = append(inputs, in)
+		expected = append(expected, normalizeOutput(out))
+	}
+	timeLimit, memoryLimit := js.problemLimits(question)
+	results, err := js.executeJudgement(ctx, code, lang, inputs, timeLimit, memoryLimit)
+	if err != nil {
+		return nil, "", fmt.Errorf("execute judgement failed: %w", err)
+	}
+	if len(results) != len(testCases) {
+		return nil, "", fmt.Errorf("judge response count mismatch: got=%d want=%d", len(results), len(testCases))
+	}
+	verdict := "AC"
+	for i := range results {
+		r := &results[i]
+		r.IsCorrect = r.IsCorrect && normalizeOutput(r.ActualOutput) == expected[i]
+		r.Verdict = r.ResultVerdict()
+		if verdict == "AC" && !r.IsCorrect {
+			verdict = r.Verdict
+		}
+		r.Input = inputs[i]
+		r.ExpectedOutput = expected[i]
+		r.TestCaseID = testCases[i].ID
+		r.Hidden = testCases[i].IsHidden
+		if r.Hidden {
+			r.Input = ""
+			r.ExpectedOutput = ""
+			r.ActualOutput = ""
+		}
+	}
+	return results, verdict, nil
 }
 
 func (js *JudgeService) JudgeCodeContext(ctx context.Context, submission *models.Submission) error {
@@ -179,8 +245,64 @@ func (js *JudgeService) JudgeCodeContext(ctx context.Context, submission *models
 	return js.DB.WithContext(ctx).Where("id = ?", current.ID).First(submission).Error
 }
 
+// DebugRunner 定义面向调用方透明的在线自测执行接口。
+type DebugRunner interface {
+	DebugContext(ctx context.Context, code, language, input string, expected *string, timeMS, memoryMB int64) (*DebugResult, error)
+}
+
+// NewDebugRunner 按判题配置透明选择对应的隔离沙箱执行器（remote 走 go-judge，local 走本地 Docker）。
+func NewDebugRunner(cfg *config.JudgeConfig) DebugRunner {
+	if cfg == nil {
+		return nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	newRemote := func() DebugRunner {
+		if !cfg.GoJudge.Enabled || strings.TrimSpace(cfg.GoJudge.APIURL) == "" {
+			return nil
+		}
+		timeout := max(cfg.Timeout, 120)
+		client := NewGoJudgeClient(cfg.GoJudge.APIURL, timeout)
+		client.Token = cfg.GoJudge.Token
+		return client
+	}
+	newLocal := func() DebugRunner {
+		if !cfg.Local.Enabled || strings.ToLower(strings.TrimSpace(cfg.Local.Executor)) != "docker" {
+			return nil
+		}
+		localCfg := cfg.Local
+		return NewLocalJudgeService(&localCfg)
+	}
+	switch mode {
+	case "local":
+		return newLocal()
+	case "remote":
+		return newRemote()
+	default:
+		if runner := newRemote(); runner != nil {
+			return runner
+		}
+		return newLocal()
+	}
+}
+
+func (js *JudgeService) DebugContext(ctx context.Context, code, language, input string, expected *string, timeMS, memoryMB int64) (*DebugResult, error) {
+	if js == nil || js.Config == nil {
+		return nil, errors.New("judge service is not configured")
+	}
+	if strings.ToLower(strings.TrimSpace(js.Config.Mode)) == "local" {
+		if js.LocalJudgeService == nil {
+			return nil, errors.New("local judge is not configured")
+		}
+		return js.LocalJudgeService.DebugContext(ctx, code, language, input, expected, timeMS, memoryMB)
+	}
+	if js.GoJudgeClient == nil {
+		return nil, errors.New("go-judge client is not initialized")
+	}
+	return js.GoJudgeClient.DebugContext(ctx, code, language, input, expected, timeMS, memoryMB)
+}
+
 func (js *JudgeService) executeJudgement(ctx context.Context, code, language string, inputs []string, timeLimit, memoryLimit int) ([]models.TestCaseResult, error) {
-	local := func() ([]models.TestCaseResult, error) {
+	if strings.ToLower(strings.TrimSpace(js.Config.Mode)) == "local" {
 		if js.LocalJudgeService == nil || js.LocalJudgeService.Config == nil {
 			return nil, errors.New("local judge is not configured")
 		}
@@ -189,22 +311,10 @@ func (js *JudgeService) executeJudgement(ctx context.Context, code, language str
 		cfg.MaxMemory = memoryLimit
 		return NewLocalJudgeService(&cfg).JudgeBatchContext(ctx, code, inputs, language)
 	}
-	if js.Config.Mode == "local" {
-		return local()
-	}
 	if js.GoJudgeClient == nil {
 		return nil, errors.New("go-judge client is not initialized")
 	}
-	results, err := js.GoJudgeClient.RunContext(ctx, code, language, inputs, int64(timeLimit), int64(memoryLimit))
-	if err == nil {
-		return results, nil
-	}
-	var compileErr *CompileError
-	if errors.As(err, &compileErr) || ctx.Err() != nil || js.LocalJudgeService == nil || strings.ToLower(js.LocalJudgeService.Config.Executor) != "docker" {
-		return nil, err
-	}
-	log.Printf("remote judge unavailable, using configured docker judge: %v", err)
-	return local()
+	return js.GoJudgeClient.RunContext(ctx, code, language, inputs, int64(timeLimit), int64(memoryLimit))
 }
 
 func (js *JudgeService) problemLimits(question models.Question) (int, int) {
@@ -287,7 +397,7 @@ func (js *JudgeService) getTestCases(questionID int) ([]models.TestCase, error) 
 
 func (js *JudgeService) getTestCasesContext(ctx context.Context, questionID int) ([]models.TestCase, error) {
 	var cases []models.TestCase
-	if err := js.DB.WithContext(ctx).Where("question_id = ?", questionID).Order("id ASC").Limit(1025).Find(&cases).Error; err != nil {
+	if err := js.DB.WithContext(ctx).Where("question_id = ?", questionID).Order("ordinal ASC, id ASC").Limit(1025).Find(&cases).Error; err != nil {
 		return nil, fmt.Errorf("query testcases failed: %w", err)
 	}
 	if len(cases) == 0 {

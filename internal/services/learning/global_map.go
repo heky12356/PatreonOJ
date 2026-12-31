@@ -3,7 +3,6 @@ package learning
 import (
 	"gorm.io/gorm"
 	"patreonoj/internal/models"
-	"sort"
 )
 
 func (s *LearningService) QuestionLocation(id int) ([]MapNode, error) {
@@ -187,37 +186,10 @@ type PracticeQuestion struct {
 }
 
 func (s *LearningService) FilteredBranch(key string, page, size int, user, difficulty, status string) (map[string]interface{}, error) {
-	m, err := s.directory()
+	ids, err := models.PracticeBranchIDs(s.db, key)
 	if err != nil {
 		return nil, err
 	}
-	var root uint
-	for _, n := range m.Nodes {
-		if n.Key == key {
-			root = n.ID
-		}
-	}
-	descendants := map[uint]bool{}
-	if root == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	if root != 0 {
-		descendants[root] = true
-	}
-	for changed := true; changed; {
-		changed = false
-		for _, e := range m.Edges {
-			if descendants[e.ToConceptID] && !descendants[e.FromConceptID] {
-				descendants[e.FromConceptID] = true
-				changed = true
-			}
-		}
-	}
-	ids := []uint{}
-	for id := range descendants {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	sub := models.PracticeLinks(s.db).Select("question_id").Where("concept_id IN ?", ids)
 	base := s.db.Model(&models.Question{}).Where("status='published' AND id IN (?)", sub)
 	if difficulty != "" {

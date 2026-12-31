@@ -62,13 +62,13 @@ func (c *Neo4jClient) Close() error {
 // createDatabaseIfNotExists 创建数据库（如果不存在）
 func (c *Neo4jClient) createDatabaseIfNotExists() error {
 	ctx := context.Background()
-	
+
 	// 如果使用默认数据库，跳过创建步骤
 	if c.config.Database == "neo4j" || c.config.Database == "" {
 		log.Printf("Using default database, skipping database creation")
 		return nil
 	}
-	
+
 	// 使用系统数据库连接来创建新数据库
 	session := c.driver.NewSession(ctx, neo4j.SessionConfig{
 		DatabaseName: "system", // 使用系统数据库

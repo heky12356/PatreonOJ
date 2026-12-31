@@ -17,8 +17,9 @@ import (
 
 // UserController handles user profile endpoints.
 type UserController struct {
-	db      *gorm.DB
-	service *usersvc.UserService
+	db               *gorm.DB
+	service          *usersvc.UserService
+	invalidateAvatar func(uuid string)
 }
 
 func NewUserController(db *gorm.DB) *UserController {
@@ -28,15 +29,21 @@ func NewUserController(db *gorm.DB) *UserController {
 	}
 }
 
+// SetAvatarInvalidator 注册用户头像相关设置变更时的即时缓存失效回调。
+func (uc *UserController) SetAvatarInvalidator(fn func(uuid string)) {
+	uc.invalidateAvatar = fn
+}
+
 type UpdateUserRequest struct {
-	ShowActivity *bool     `json:"show_activity"`
-	Id           *string   `json:"id"` // 前端传id判断修改的用户
-	Nickname     *string   `json:"nickname"`
-	Email        *string   `json:"email"`
-	AvatarURL    *string   `json:"avatar_url"`
-	Status       *string   `json:"status"`
-	Permissions  *string   `json:"permissions"`
-	RoleCodes    *[]string `json:"role_codes"`
+	ShowActivity    *bool     `json:"show_activity"`
+	Id              *string   `json:"id"` // 前端传id判断修改的用户
+	Nickname        *string   `json:"nickname"`
+	Email           *string   `json:"email"`
+	AvatarURL       *string   `json:"avatar_url"`
+	GravatarEnabled *bool     `json:"gravatar_enabled"`
+	Status          *string   `json:"status"`
+	Permissions     *string   `json:"permissions"`
+	RoleCodes       *[]string `json:"role_codes"`
 }
 
 func (uc *UserController) Index(c *gin.Context) {
@@ -160,6 +167,10 @@ func (uc *UserController) Update(c *gin.Context) {
 		return
 	}
 
+	if req.GravatarEnabled != nil && user.(models.User).Id != targetNumber {
+		shared.APIError(c, http.StatusForbidden, "Gravatar 只能由用户本人设置")
+		return
+	}
 	isAdmin := util.UserInstance.HasPermission(user.(models.User), "admin")
 	if !isAdmin && (req.Status != nil || req.Permissions != nil || req.RoleCodes != nil) {
 		shared.APIError(c, http.StatusForbidden, "only admin can update status, permissions and roles")
@@ -167,13 +178,14 @@ func (uc *UserController) Update(c *gin.Context) {
 	}
 
 	user, err = uc.service.UpdateByID(targetID, usersvc.UserUpdateInput{
-		ShowActivity: req.ShowActivity,
-		Nickname:     req.Nickname,
-		Email:        req.Email,
-		AvatarURL:    req.AvatarURL,
-		Status:       req.Status,
-		Permissions:  req.Permissions,
-		RoleCodes:    req.RoleCodes,
+		ShowActivity:    req.ShowActivity,
+		Nickname:        req.Nickname,
+		Email:           req.Email,
+		AvatarURL:       req.AvatarURL,
+		GravatarEnabled: req.GravatarEnabled,
+		Status:          req.Status,
+		Permissions:     req.Permissions,
+		RoleCodes:       req.RoleCodes,
 	})
 	if errors.Is(err, usersvc.ErrUserNotFound) {
 		shared.APIError(c, http.StatusNotFound, "user not found")
@@ -190,6 +202,9 @@ func (uc *UserController) Update(c *gin.Context) {
 	if err != nil {
 		shared.APIError(c, http.StatusInternalServerError, "update user failed")
 		return
+	}
+	if uc.invalidateAvatar != nil && (req.AvatarURL != nil || req.GravatarEnabled != nil || req.Email != nil) {
+		uc.invalidateAvatar(target.UUID)
 	}
 
 	shared.APIOK(c, http.StatusOK, "ok", gin.H{"result": user})

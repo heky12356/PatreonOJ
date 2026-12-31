@@ -52,4 +52,20 @@ func TestExactTagFilterCombinesVisibilityDifficultySearchAndPagination(t *testin
 	if err != nil || result.TotalCnt != 1 {
 		t.Fatalf("literal tag: %+v %v", result, err)
 	}
+
+	// 验证多标签交集筛选：必须同时包含全部已选标签
+	multiResult, err := svc.Search(QuestionFilters{
+		Tags: []string{"数组", "前缀和"},
+	}, false, 1, 20)
+	if err != nil || multiResult.TotalCnt != 1 || len(multiResult.Result) != 1 || multiResult.Result[0].QuestionId != "E" {
+		t.Fatalf("multi tag intersection: %+v %v", multiResult, err)
+	}
+
+	// 组合不存在交集的多个标签时应返回 0 条
+	emptyMulti, err := svc.Search(QuestionFilters{
+		Tags: []string{"数组", "前缀和", "二分查找"},
+	}, false, 1, 20)
+	if err != nil || emptyMulti.TotalCnt != 0 || len(emptyMulti.Result) != 0 {
+		t.Fatalf("multi tag disjoint: %+v %v", emptyMulti, err)
+	}
 }

@@ -1,9 +1,9 @@
 package question
 
 import (
-"patreonoj/internal/testcatalog"
 	"errors"
 	"fmt"
+	"patreonoj/internal/testcatalog"
 	"strings"
 	"testing"
 
@@ -20,11 +20,15 @@ func newQuestionServiceTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open test db failed: %v", err)
 	}
-	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.TestCase{}, &models.QuestionTag{}, &models.QuestionRelationEdge{}); err != nil {
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	_ = db.Exec("PRAGMA busy_timeout = 5000").Error
+	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.QuestionImportJob{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.TestCase{}, &models.QuestionTag{}, &models.QuestionRelationEdge{}); err != nil {
 		t.Fatalf("migrate test db failed: %v", err)
 	}
-	testcatalog.Install(t,db)
- return db
+	testcatalog.Install(t, db)
+	return db
 }
 
 func seedQuestionSvc(t *testing.T, db *gorm.DB, number int, title, status string) models.Question {

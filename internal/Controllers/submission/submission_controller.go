@@ -64,6 +64,11 @@ func (sc *SubmissionController) Shutdown(ctx context.Context) error {
 	return sc.worker.Shutdown(ctx)
 }
 
+// JudgeService 返回控制器持有的判题服务实例，供题包导入标程自检复用
+func (sc *SubmissionController) JudgeService() *judgesvc.JudgeService {
+	return sc.judgeService
+}
+
 func (sc *SubmissionController) SubmitCode(c *gin.Context) {
 	currentUser, ok := c.Get("currentUser")
 	user, valid := currentUser.(models.User)

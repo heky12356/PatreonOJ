@@ -41,4 +41,17 @@ func TestDockerJudgeIsolation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("local_debug_context", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		expected := "3\n"
+		res, err := NewLocalJudgeService(&cfg).DebugContext(ctx, "import sys\nprint(int(input()) + 1)\nprint('diag', file=sys.stderr)", "python", "2\n", &expected, 2000, 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Verdict != "OK" || res.Comparison != "match" || res.Stdout != "3\n" || strings.TrimSpace(res.Stderr) != "diag" || res.ExitCode != 0 {
+			t.Fatalf("unexpected debug result: %+v", res)
+		}
+	})
 }

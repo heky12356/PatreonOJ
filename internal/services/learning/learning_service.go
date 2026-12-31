@@ -128,8 +128,22 @@ func (s *LearningService) visibleQuestions() *gorm.DB {
 }
 
 func (s *LearningService) uniqueVisibleQuestions() *gorm.DB {
-	unique := s.db.Model(&models.Question{}).Select("question_id").Group("question_id").Having("COUNT(*) = 1")
-	return s.visibleQuestions().Where("question_id IN (?)", unique)
+	uniquePublished := s.db.Model(&models.Question{}).
+		Where("status = ?", "published").
+		Select("question_id").
+		Group("question_id").
+		Having("COUNT(*) = 1")
+	if !s.includeDrafts {
+		return s.db.Model(&models.Question{}).
+			Where("status = ? AND question_id IN (?)", "published", uniquePublished)
+	}
+	// 管理员视图下：若同题号存在唯一已发布题目则优先展示已发布版本；仅当无同题号冲突时才展示独立草稿
+	uniqueAll := s.db.Model(&models.Question{}).
+		Select("question_id").
+		Group("question_id").
+		Having("COUNT(*) = 1")
+	return s.db.Model(&models.Question{}).
+		Where("(status = ? AND question_id IN (?)) OR (status = ? AND question_id IN (?))", "published", uniquePublished, "draft", uniqueAll)
 }
 
 func (s *LearningService) BuildQuestionGraph(questionPK int, depth int) (*QuestionGraphResult, error) {
@@ -150,7 +164,11 @@ func (s *LearningService) BuildQuestionGraphLimited(questionPK, depth, maxGraphN
 		return nil, err
 	}
 	var duplicates int64
-	if err := s.db.Model(&models.Question{}).Where("question_id = ?", root.QuestionId).Count(&duplicates).Error; err != nil {
+	dupQuery := s.db.Model(&models.Question{}).Where("question_id = ?", root.QuestionId)
+	if !s.includeDrafts || root.Status == "published" {
+		dupQuery = dupQuery.Where("status = ?", "published")
+	}
+	if err := dupQuery.Count(&duplicates).Error; err != nil {
 		return nil, err
 	}
 	if duplicates != 1 {

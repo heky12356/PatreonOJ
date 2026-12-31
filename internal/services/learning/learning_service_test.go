@@ -1,9 +1,9 @@
 package learning
 
 import (
-"patreonoj/internal/testcatalog"
 	"errors"
 	"fmt"
+	"patreonoj/internal/testcatalog"
 	"strings"
 	"testing"
 
@@ -30,8 +30,8 @@ func newLearningServiceTestDB(t *testing.T) *gorm.DB {
 	); err != nil {
 		t.Fatalf("migrate test db failed: %v", err)
 	}
-	testcatalog.Install(t,db)
- return db
+	testcatalog.Install(t, db)
+	return db
 }
 
 func TestDenseQuestionGraphAvoidsSQLVariableLimit(t *testing.T) {

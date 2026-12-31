@@ -24,9 +24,21 @@ func (s *LearningService) TagCatalog() ([]TagSummary, error) {
 	if err := s.uniqueVisibleQuestions().Select("tags").Find(&questions).Error; err != nil {
 		return nil, err
 	}
+	return summarizeTags(questions), nil
+}
+
+func (s *LearningService) AdminTagCatalog() ([]TagSummary, error) {
+	var questions []models.Question
+	if err := s.db.Select("tags").Find(&questions).Error; err != nil {
+		return nil, err
+	}
+	return summarizeTags(questions), nil
+}
+
+func summarizeTags(questions []models.Question) []TagSummary {
 	counts := map[string]int{}
 	for _, q := range questions {
-		for _, tag := range splitTags(q.Tags) {
+		for _, tag := range models.QuestionTags(q.Tags) {
 			counts[tag]++
 		}
 	}
@@ -40,11 +52,11 @@ func (s *LearningService) TagCatalog() ([]TagSummary, error) {
 		}
 		return result[i].Name < result[j].Name
 	})
-	return result, nil
+	return result
 }
 
 func (s *LearningService) BuildTagGraph(tag, query string, page, size int) (*TagGraph, error) {
-	tag = strings.ToLower(strings.TrimSpace(tag))
+	tag = models.NormalizeSkill(tag)
 	query = strings.ToLower(strings.TrimSpace(query))
 	page = max(1, page)
 	size = min(120, max(1, size))
@@ -56,7 +68,7 @@ func (s *LearningService) BuildTagGraph(tag, query string, page, size int) (*Tag
 	matched := make([]models.Question, 0)
 	for _, q := range questions {
 		found := false
-		for _, token := range splitTags(q.Tags) {
+		for _, token := range models.QuestionTags(q.Tags) {
 			if token == tag {
 				found = true
 				break

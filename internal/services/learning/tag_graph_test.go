@@ -18,7 +18,7 @@ func TestTagGraphsAreExactPublishedAndPaged(t *testing.T) {
 	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.UserSkillState{}, &models.LearningEvidence{}, &models.KnowledgeMigration{}, &models.Question{}, &models.QuestionRelationEdge{}); err != nil {
 		t.Fatal(err)
 	}
-	questions := []models.Question{{QuestionId: "A", Title: "long title", Tags: "数组,前缀和", Status: "published"}, {QuestionId: "B", Title: "second", Tags: "数组", Status: "published"}, {QuestionId: "C", Tags: "二维数组", Status: "published"}, {QuestionId: "D", Tags: "数组", Status: "draft"}, {QuestionId: "duplicate", Tags: "数组", Status: "published"}, {QuestionId: "duplicate", Tags: "数组", Status: "draft"}}
+	questions := []models.Question{{QuestionId: "A", Title: "long title", Tags: "数组,前缀和", Status: "published"}, {QuestionId: "B", Title: "second", Tags: "数组", Status: "published"}, {QuestionId: "C", Tags: "二维数组", Status: "published"}, {QuestionId: "D", Tags: "数组", Status: "draft"}, {QuestionId: "duplicate", Tags: "数组", Status: "published"}, {QuestionId: "duplicate", Tags: "数组", Status: "published"}}
 	if err := db.Create(&questions).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +38,10 @@ func TestTagGraphsAreExactPublishedAndPaged(t *testing.T) {
 	}
 	if counts["数组"] != 2 || counts["二维数组"] != 1 {
 		t.Fatalf("catalog: %+v", catalog)
+	}
+	adminTags, err := s.AdminTagCatalog()
+	if err != nil || len(adminTags) != 3 || adminTags[0].Name != "数组" || adminTags[0].QuestionCount != 5 {
+		t.Fatalf("admin catalog should include drafts and duplicate business IDs: %+v %v", adminTags, err)
 	}
 	graph, err := s.BuildTagGraph("数组", "", 1, 60)
 	if err != nil || graph.TotalNodes != 2 || len(graph.Nodes) != 2 || len(graph.Edges) != 1 || graph.Edges[0].ToQuestionID != "B" {

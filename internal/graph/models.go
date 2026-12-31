@@ -73,4 +73,3 @@ type SkillNodeStatus struct {
 	Status        string   `json:"status"`
 	Prerequisites []string `json:"prerequisites"`
 }
-

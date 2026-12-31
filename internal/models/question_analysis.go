@@ -13,7 +13,7 @@ import (
 
 type QuestionReference struct {
 	QuestionID int       `gorm:"primaryKey;autoIncrement:false" json:"question_id"`
-	Editorial  string    `gorm:"type:text" json:"editorial"`
+	Editorial  string    `gorm:"type:mediumtext" json:"editorial"`
 	Revision   uint      `json:"revision"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }

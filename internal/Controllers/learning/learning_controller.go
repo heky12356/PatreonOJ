@@ -37,6 +37,16 @@ func (lc *LearningController) Tags(c *gin.Context) {
 	lc.graphResponse(c, "tags", func() (any, error) { return lc.service.TagCatalog() })
 }
 
+func (lc *LearningController) AdminTags(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	tags, err := lc.service.AdminTagCatalog()
+	if err != nil {
+		shared.APIError(c, http.StatusInternalServerError, "读取题目标签失败")
+		return
+	}
+	shared.APIOK(c, http.StatusOK, "ok", gin.H{"data": tags})
+}
+
 func (lc *LearningController) TagGraph(c *gin.Context) {
 	tag := strings.TrimSpace(c.Query("tag"))
 	query := strings.TrimSpace(c.Query("q"))

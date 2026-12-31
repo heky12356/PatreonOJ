@@ -1,12 +1,12 @@
 package graph
 
 import (
-"patreonoj/internal/testcatalog"
 	"context"
 	"errors"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"patreonoj/internal/models"
+	"patreonoj/internal/testcatalog"
 	"testing"
 )
 
@@ -18,7 +18,7 @@ func TestProjectionFailureRetainsOutboxAndRetryUsesSQL(t *testing.T) {
 	if err := db.AutoMigrate(&models.QuestionReference{}, &models.QuestionAnalysisJob{}, &models.QuestionAnnotation{}, &models.KnowledgeOutbox{}, &models.KnowledgeProjectionLock{}, &models.KnowledgeConcept{}, &models.KnowledgeConceptAlias{}, &models.KnowledgeConceptEdge{}, &models.QuestionConcept{}, &models.Question{}); err != nil {
 		t.Fatal(err)
 	}
- testcatalog.Install(t,db)
+	testcatalog.Install(t, db)
 	sql, _ := db.DB()
 	sql.SetMaxOpenConns(1)
 	t.Cleanup(func() { sql.Close() })

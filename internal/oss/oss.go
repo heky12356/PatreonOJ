@@ -101,7 +101,9 @@ func (o *OSS) GetObjectBytes(ctx context.Context, bucket, key string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > maxTestFileSize { return nil, errors.New("testcase object exceeds 16 MiB") }
+	if len(b) > maxTestFileSize {
+		return nil, errors.New("testcase object exceeds 16 MiB")
+	}
 	return b, nil
 }
 

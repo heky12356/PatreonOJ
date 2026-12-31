@@ -34,7 +34,7 @@ func (s *LearningService) AlignQuestion(link models.QuestionConcept) error {
 		if err := tx.First(&q, link.QuestionID).Error; err != nil {
 			return err
 		}
-		if err := tx.First(&c, link.ConceptID).Error; err != nil {
+		if err := tx.Where("review_status = 'approved'").First(&c, link.ConceptID).Error; err != nil {
 			return err
 		}
 		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "question_id"}, {Name: "concept_id"}}, DoUpdates: clause.AssignmentColumns([]string{"role", "weight", "source", "confidence", "review_status"})}).Create(&link).Error; err != nil {
@@ -145,6 +145,7 @@ func (s *LearningService) ConceptDetail(id uint, userID, query string, page, siz
 }
 
 type ConceptInput struct {
+	TagOnly             bool               `json:"tag_only"`
 	ParentIDs           models.IDSelection `json:"parent_ids"`
 	Kind                *string            `json:"kind"`
 	CatalogVersion      *string            `json:"catalog_version"`
@@ -167,16 +168,37 @@ func (s *LearningService) SaveConcept(id uint, input ConceptInput) (*models.Know
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id ASC").Find(&catalog).Error; err != nil {
 			return err
 		}
+		if input.TagOnly {
+			if id == 0 {
+				return ErrConceptInput
+			}
+			if err := tx.Where("review_status = 'approved'").First(&c, id).Error; err != nil {
+				return err
+			}
+			if c.Name != input.Name {
+				return fmt.Errorf("%w: 分类名称已变更，请刷新后重试", ErrConceptInput)
+			}
+			return keepAsTag(tx, &c)
+		}
 		if id == 0 {
 			var n int64
 			if err := tx.Model(&models.KnowledgeConceptAlias{}).Where("name=?", models.NormalizeSkill(input.Name)).Count(&n).Error; err != nil {
 				return err
 			}
 			if n > 0 {
-				return fmt.Errorf("%w: 名称或别名已存在", ErrConceptInput)
+				// Reuse the original ID when an administrator restores an archived tag.
+				for _, item := range catalog {
+					if item.ReviewStatus == "tag_only" && models.NormalizeSkill(item.Name) == models.NormalizeSkill(input.Name) {
+						c = item
+						break
+					}
+				}
+				if c.ID == 0 {
+					return fmt.Errorf("%w: 名称或别名已存在", ErrConceptInput)
+				}
 			}
 			for _, item := range catalog {
-				if item.Key == models.NormalizeSkill(input.Name) {
+				if item.ID != c.ID && item.Key == models.NormalizeSkill(input.Name) {
 					return ErrConceptInput
 				}
 			}
@@ -286,7 +308,7 @@ func (s *LearningService) SaveConceptEdge(edge models.KnowledgeConceptEdge) erro
 		}
 		found := map[uint]bool{}
 		for _, c := range concepts {
-			found[c.ID] = true
+			found[c.ID] = c.ReviewStatus != "tag_only"
 		}
 		if !found[edge.FromConceptID] || !found[edge.ToConceptID] {
 			return gorm.ErrRecordNotFound
@@ -351,7 +373,7 @@ func (s *LearningService) conceptMasteries(user string) ([]models.UserSkillMaste
 		Name    string
 		Mastery float64
 	}
-	err := s.db.Table("user_skill_state us").Select("c.name, us.mastery").Joins("JOIN knowledge_concept c ON c.id = us.concept_id").Where("us.user_id = ?", user).Scan(&rows).Error
+	err := s.db.Table("user_skill_state us").Select("c.name, us.mastery").Joins("JOIN knowledge_concept c ON c.id = us.concept_id").Where("us.user_id = ? AND c.review_status = 'approved'", user).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -437,4 +459,39 @@ func replaceParents(tx *gorm.DB, child uint, ids []uint, catalog []models.Knowle
 		return nil
 	}
 	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "from_concept_id"}, {Name: "to_concept_id"}, {Name: "edge_type"}}, DoUpdates: clause.AssignmentColumns([]string{"source", "confidence", "review_status", "updated_at"})}).Create(&add).Error
+}
+
+// keepAsTag retires an isolated legacy node without editing the original problem
+// labels, aliases, learning history, or explicitly assigned classifications.
+func keepAsTag(tx *gorm.DB, c *models.KnowledgeConcept) error {
+	if c.Kind != "skill" || c.ActiveForPrediction || c.CatalogVersion != "" {
+		return fmt.Errorf("%w: 只能将独立知识点转为普通标签", ErrConceptInput)
+	}
+	var count int64
+	if err := tx.Model(&models.KnowledgeConceptEdge{}).
+		Where("review_status <> 'rejected' AND (from_concept_id = ? OR to_concept_id = ?)", c.ID, c.ID).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return fmt.Errorf("%w: 请先解除该知识点的目录或知识关系", ErrConceptInput)
+	}
+	manual := tx.Model(&models.Question{}).Select("id").Where("manual_concepts = ?", true)
+	if err := tx.Model(&models.QuestionConcept{}).
+		Where("concept_id = ? AND review_status <> 'rejected'", c.ID).
+		Where("source NOT IN ('auto_tag','tag') OR role <> 'practice' OR question_id IN (?)", manual).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return fmt.Errorf("%w: 请先调整人工指定或审核过的题目关联", ErrConceptInput)
+	}
+	if err := tx.Where("concept_id = ? AND source IN ('auto_tag','tag') AND role = 'practice' AND review_status <> 'rejected'", c.ID).
+		Delete(&models.QuestionConcept{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(c).Update("review_status", "tag_only").Error; err != nil {
+		return err
+	}
+	return models.EnqueueKnowledgeProjection(tx)
 }

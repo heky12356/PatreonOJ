@@ -50,33 +50,17 @@ func SyncQuestionConcepts(tx *gorm.DB, q Question) error {
 	if err := tx.Where("question_id = ? AND role='practice' AND ((source='auto_tag' AND review_status='approved') OR (source='tag' AND review_status='pending'))", q.Id).Delete(&QuestionConcept{}).Error; err != nil {
 		return err
 	}
-	seen := map[string]bool{}
-	for _, raw := range strings.FieldsFunc(q.Tags, func(r rune) bool { return strings.ContainsRune(",，;；|、\n\r", r) || r == 92 }) {
-		name := NormalizeSkill(raw)
-		if name == "" || seen[name] || len([]rune(name)) > 128 {
-			continue
-		}
-		seen[name] = true
+	for _, name := range QuestionTags(q.Tags) {
 		var a KnowledgeConceptAlias
 		if err := tx.Where("name = ?", name).Limit(1).Find(&a).Error; err != nil {
 			return err
 		}
-		var c KnowledgeConcept
+		// Only catalog maintenance may introduce or approve a knowledge concept.
 		if a.ConceptID == 0 {
-			if q.Status != "published" {
-				continue
-			}
-			var err error
-			c, err = ResolveConcept(tx, name)
-			if err != nil {
-				return err
-			}
-			if c.ReviewStatus == "pending" {
-				if err := tx.Model(&c).Updates(map[string]any{"review_status": "approved", "name": strings.TrimSpace(raw)}).Error; err != nil {
-					return err
-				}
-			}
-		} else if err := tx.First(&c, a.ConceptID).Error; err != nil {
+			continue
+		}
+		var c KnowledgeConcept
+		if err := tx.First(&c, a.ConceptID).Error; err != nil {
 			return err
 		}
 		if keep[c.ID] || c.ReviewStatus != "approved" {
@@ -89,4 +73,49 @@ func SyncQuestionConcepts(tx *gorm.DB, q Question) error {
 		}
 	}
 	return nil
+}
+
+// QuestionTags preserves spaces and slashes inside labels such as "0/1 背包".
+func QuestionTags(raw string) []string {
+	seen := map[string]bool{}
+	var tags []string
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return strings.ContainsRune(",，;；|、\n\r\\", r)
+	}) {
+		name := NormalizeSkill(part)
+		if name != "" && !seen[name] && len([]rune(name)) <= 128 {
+			tags = append(tags, name)
+			seen[name] = true
+		}
+	}
+	return tags
+}
+
+// PracticeBranchIDs returns the root and all approved descendants, including shared children.
+func PracticeBranchIDs(db *gorm.DB, key string) ([]uint, error) {
+	var root KnowledgeConcept
+	if err := db.Select("id").Where("`key` = ? AND review_status = 'approved'", key).First(&root).Error; err != nil {
+		return nil, err
+	}
+	approved := db.Model(&KnowledgeConcept{}).Select("id").Where("review_status = 'approved'")
+	var edges []KnowledgeConceptEdge
+	if err := db.Where("edge_type = 'BROADER' AND source = 'manual' AND review_status = 'approved'").
+		Where("from_concept_id IN (?)", approved).Find(&edges).Error; err != nil {
+		return nil, err
+	}
+	children := map[uint][]uint{}
+	for _, edge := range edges {
+		children[edge.ToConceptID] = append(children[edge.ToConceptID], edge.FromConceptID)
+	}
+	ids := []uint{root.ID}
+	seen := map[uint]bool{root.ID: true}
+	for i := 0; i < len(ids); i++ {
+		for _, child := range children[ids[i]] {
+			if !seen[child] {
+				seen[child] = true
+				ids = append(ids, child)
+			}
+		}
+	}
+	return ids, nil
 }

@@ -1,15 +1,21 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"net"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/spf13/viper"
+	"gopkg.in/yaml.v3"
 )
 
 // Config 全局配置结构体
@@ -19,7 +25,27 @@ type Config struct {
 	Server        ServerConfig        `mapstructure:"server"`
 	Judge         JudgeConfig         `mapstructure:"judge"`
 	OSS           OSSConfig           `mapstructure:"oss"`
+	Avatar        AvatarConfig        `mapstructure:"avatar"`
 	AI            AIConfig            `mapstructure:"ai"`
+}
+
+// AvatarConfig 头像缓存与上游服务配置
+type AvatarConfig struct {
+	CachePrefix string         `mapstructure:"cache_prefix"`
+	Gravatar    GravatarConfig `mapstructure:"gravatar"`
+}
+
+// GravatarConfig Gravatar 拉取、代理、算法与缓存策略配置
+type GravatarConfig struct {
+	BaseURL        string `mapstructure:"base_url"`
+	ProxyURL       string `mapstructure:"proxy_url"`
+	HashAlgorithm  string `mapstructure:"hash_algorithm"`
+	FallbackToMD5  bool   `mapstructure:"fallback_to_md5"`
+	TimeoutSeconds int    `mapstructure:"timeout_seconds"`
+	Rating         string `mapstructure:"rating"`
+	FreshTTL       int    `mapstructure:"fresh_ttl"`
+	StaleTTL       int    `mapstructure:"stale_ttl"`
+	ErrorTTL       int    `mapstructure:"error_ttl"`
 }
 
 // AIConfig AI服务配置
@@ -126,7 +152,11 @@ type LocalJudgeConfig struct {
 	DockerImageJava   string `mapstructure:"docker_image_java"`
 }
 
-var GlobalConfig *Config
+var (
+	GlobalConfig   *Config
+	configFileMu   sync.Mutex
+	configFilePath string
+)
 
 // InitConfig 初始化配置
 func InitConfig(configPath string) error {
@@ -153,7 +183,10 @@ func InitConfig(configPath string) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	configFileMu.Lock()
 	GlobalConfig = cfg
+	configFilePath = configPath
+	configFileMu.Unlock()
 
 	log.Printf("配置文件加载成功: %s", configPath)
 	return nil
@@ -201,6 +234,18 @@ func setDefaults(v *viper.Viper) {
 
 	// Oss默认公开读取前缀
 	v.SetDefault("oss.public_read_prefixes", []string{})
+
+	// 头像与 Gravatar 默认配置
+	v.SetDefault("avatar.cache_prefix", "avatar_cache/")
+	v.SetDefault("avatar.gravatar.base_url", "https://gravatar.com/avatar")
+	v.SetDefault("avatar.gravatar.proxy_url", "")
+	v.SetDefault("avatar.gravatar.hash_algorithm", "sha256")
+	v.SetDefault("avatar.gravatar.fallback_to_md5", true)
+	v.SetDefault("avatar.gravatar.timeout_seconds", 5)
+	v.SetDefault("avatar.gravatar.rating", "g")
+	v.SetDefault("avatar.gravatar.fresh_ttl", 3600)
+	v.SetDefault("avatar.gravatar.stale_ttl", 86400)
+	v.SetDefault("avatar.gravatar.error_ttl", 60)
 
 	// 图数据库默认配置
 	v.SetDefault("graph_database.enabled", false)
@@ -276,7 +321,201 @@ func (c *Config) Validate() error {
 	if c.Judge.Mode == "remote" && (!c.Judge.GoJudge.Enabled || strings.TrimSpace(c.Judge.GoJudge.APIURL) == "") {
 		return fmt.Errorf("remote judge requires go_judge.enabled=true and a valid api_url")
 	}
+	if err := c.validateAvatar(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (c *Config) validateAvatar() error {
+	prefix := strings.TrimSpace(c.Avatar.CachePrefix)
+	prefix = strings.TrimPrefix(prefix, "/")
+	if prefix == "" {
+		prefix = "avatar_cache/"
+	}
+	if strings.Contains(prefix, "..") || strings.ContainsAny(prefix, "\\\x00") {
+		return fmt.Errorf("avatar.cache_prefix 路径无效")
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	c.Avatar.CachePrefix = prefix
+	g := &c.Avatar.Gravatar
+	g.BaseURL = strings.TrimRight(strings.TrimSpace(g.BaseURL), "/")
+	if g.BaseURL == "" {
+		g.BaseURL = "https://gravatar.com/avatar"
+	}
+	parsedBase, err := url.Parse(g.BaseURL)
+	if err != nil || parsedBase.Scheme != "https" || parsedBase.Host == "" {
+		return fmt.Errorf("avatar.gravatar.base_url 必须是合法的 https 地址")
+	}
+	g.ProxyURL = strings.TrimSpace(g.ProxyURL)
+	if g.ProxyURL != "" {
+		parsedProxy, err := url.Parse(g.ProxyURL)
+		if err != nil || parsedProxy.Host == "" {
+			return fmt.Errorf("avatar.gravatar.proxy_url 格式无效")
+		}
+		switch strings.ToLower(parsedProxy.Scheme) {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return fmt.Errorf("avatar.gravatar.proxy_url 仅支持 http/https/socks5/socks5h 代理")
+		}
+	}
+	g.HashAlgorithm = strings.ToLower(strings.TrimSpace(g.HashAlgorithm))
+	if g.HashAlgorithm == "" {
+		g.HashAlgorithm = "sha256"
+	}
+	if g.HashAlgorithm != "sha256" && g.HashAlgorithm != "md5" {
+		return fmt.Errorf("avatar.gravatar.hash_algorithm 仅支持 sha256 或 md5")
+	}
+	g.Rating = strings.ToLower(strings.TrimSpace(g.Rating))
+	if g.Rating == "" {
+		g.Rating = "g"
+	}
+	switch g.Rating {
+	case "g", "pg", "r", "x":
+	default:
+		return fmt.Errorf("avatar.gravatar.rating 仅支持 g、pg、r 或 x")
+	}
+	if g.TimeoutSeconds < 1 || g.TimeoutSeconds > 60 {
+		return fmt.Errorf("avatar.gravatar.timeout_seconds 必须在 1 到 60 秒之间")
+	}
+	if g.FreshTTL < 1 {
+		return fmt.Errorf("avatar.gravatar.fresh_ttl 必须大于 0")
+	}
+	if g.StaleTTL < g.FreshTTL {
+		return fmt.Errorf("avatar.gravatar.stale_ttl 不能小于 fresh_ttl")
+	}
+	if g.ErrorTTL < 1 {
+		return fmt.Errorf("avatar.gravatar.error_ttl 必须大于 0")
+	}
+	return nil
+}
+
+// UpdateGravatarHashAlgorithm 更新内存与当前配置文件中的 Gravatar 哈希算法。
+func UpdateGravatarHashAlgorithm(algorithm string) error {
+	alg := strings.ToLower(strings.TrimSpace(algorithm))
+	if alg != "sha256" && alg != "md5" {
+		return fmt.Errorf("不支持的 Gravatar 哈希算法: %s", algorithm)
+	}
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	if GlobalConfig != nil {
+		GlobalConfig.Avatar.Gravatar.HashAlgorithm = alg
+	}
+	if configFilePath == "" {
+		return nil
+	}
+	return updateGravatarHashAlgorithmFile(configFilePath, alg)
+}
+
+// UpdateGravatarHashAlgorithmInFile 仅修改指定 YAML 文件中的 avatar.gravatar.hash_algorithm 字段，保留其余内容与注释。
+func UpdateGravatarHashAlgorithmInFile(path, algorithm string) error {
+	alg := strings.ToLower(strings.TrimSpace(algorithm))
+	if alg != "sha256" && alg != "md5" {
+		return fmt.Errorf("不支持的 Gravatar 哈希算法: %s", algorithm)
+	}
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return updateGravatarHashAlgorithmFile(path, alg)
+}
+
+func updateGravatarHashAlgorithmFile(path, algorithm string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取配置文件失败: %w", err)
+	}
+	perm := os.FileMode(0o600)
+	if info, statErr := os.Stat(path); statErr == nil {
+		perm = info.Mode().Perm()
+	}
+
+	var doc yaml.Node
+	if len(bytes.TrimSpace(raw)) == 0 {
+		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
+	} else {
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("解析配置文件 YAML 失败: %w", err)
+		}
+		if doc.Kind == 0 || len(doc.Content) == 0 {
+			doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
+		}
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("配置文件根节点不是映射结构")
+	}
+	avatarNode := ensureYAMLMappingKey(root, "avatar")
+	gravatarNode := ensureYAMLMappingKey(avatarNode, "gravatar")
+	setYAMLScalarKey(gravatarNode, "hash_algorithm", algorithm)
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		_ = enc.Close()
+		return fmt.Errorf("序列化配置文件 YAML 失败: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return fmt.Errorf("关闭 YAML 编码器失败: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.yaml.tmp")
+	if err != nil {
+		return fmt.Errorf("创建临时配置文件失败: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("写入临时配置文件失败: %w", err)
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("设置临时配置文件权限失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("关闭临时配置文件失败: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("替换配置文件失败: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+func ensureYAMLMappingKey(parent *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(parent.Content); i += 2 {
+		if parent.Content[i].Value == key {
+			if parent.Content[i+1].Kind != yaml.MappingNode {
+				parent.Content[i+1] = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			}
+			return parent.Content[i+1]
+		}
+	}
+	keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}
+	valNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	parent.Content = append(parent.Content, keyNode, valNode)
+	return valNode
+}
+
+func setYAMLScalarKey(parent *yaml.Node, key, value string) {
+	for i := 0; i+1 < len(parent.Content); i += 2 {
+		if parent.Content[i].Value == key {
+			parent.Content[i+1].Kind = yaml.ScalarNode
+			parent.Content[i+1].Tag = "!!str"
+			parent.Content[i+1].Value = value
+			return
+		}
+	}
+	keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}
+	valNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+	parent.Content = append(parent.Content, keyNode, valNode)
 }
 
 // GetServerAddr 获取服务器地址

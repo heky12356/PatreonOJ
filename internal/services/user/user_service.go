@@ -18,13 +18,14 @@ var (
 )
 
 type UserUpdateInput struct {
-	ShowActivity *bool
-	Nickname     *string
-	Email        *string
-	AvatarURL    *string
-	Status       *string
-	Permissions  *string
-	RoleCodes    *[]string
+	ShowActivity    *bool
+	Nickname        *string
+	Email           *string
+	AvatarURL       *string
+	GravatarEnabled *bool
+	Status          *string
+	Permissions     *string
+	RoleCodes       *[]string
 }
 
 type UserListFilter struct {
@@ -144,6 +145,9 @@ func (s *UserService) update(condition string, value interface{}, input UserUpda
 		}
 		if input.AvatarURL != nil {
 			updates["avatar_url"] = strings.TrimSpace(*input.AvatarURL)
+		}
+		if input.GravatarEnabled != nil {
+			updates["gravatar_enabled"] = *input.GravatarEnabled
 		}
 		if input.Status != nil {
 			status := strings.TrimSpace(*input.Status)
