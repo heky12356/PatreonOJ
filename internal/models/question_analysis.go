@@ -12,10 +12,12 @@ import (
 )
 
 type QuestionReference struct {
-	QuestionID int       `gorm:"primaryKey;autoIncrement:false" json:"question_id"`
-	Editorial  string    `gorm:"type:mediumtext" json:"editorial"`
-	Revision   uint      `json:"revision"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	QuestionID   int       `gorm:"primaryKey;autoIncrement:false" json:"question_id"`
+	Editorial    string    `gorm:"type:mediumtext" json:"editorial"`
+	SolutionCode string    `gorm:"type:mediumtext" json:"solution_code,omitempty"`
+	SolutionLang string    `gorm:"size:32" json:"solution_lang,omitempty"`
+	Revision     uint      `json:"revision"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 type QuestionAnalysisJob struct {
 	InputRevision        uint      `json:"input_revision"`
@@ -73,7 +75,7 @@ func QueueQuestionAnalysis(tx *gorm.DB, id int) (QuestionAnalysisJob, error) {
 		revision++
 	}
 	key := sha256.Sum256([]byte(hash + "|" + model + "|" + catalog + "|" + pre))
-	// Include question identity: identical texts are still independent SQL tasks.
+	// 将题目主键纳入任务键计算，确保相同文本的不同题目仍拥有独立的异步标注任务
 	b, _ := json.Marshal([]interface{}{id, revision, hex.EncodeToString(key[:])})
 	h := sha256.Sum256(b)
 	job := QuestionAnalysisJob{NextAttemptAt: time.Now(), LeaseUntil: time.Now(), InputRevision: revision, QuestionID: id, InputHash: hash, TaskKey: hex.EncodeToString(h[:]), ModelVersion: model, CatalogVersion: catalog, PreprocessingVersion: pre, Mode: "statement", State: "pending"}
@@ -86,7 +88,7 @@ func QueueQuestionAnalysis(tx *gorm.DB, id int) (QuestionAnalysisJob, error) {
 	if err := tx.Where("question_id = ? AND input_hash <> ? AND state IN ?", id, hash, []string{"pending", "processing", "model_unavailable", "completed"}).Model(&QuestionAnalysisJob{}).Update("state", "stale").Error; err != nil {
 		return job, err
 	}
-	// Retire only model associations; teacher and learning history are immutable here.
+	// 仅清理旧版模型自动预测关联，保留教师人工指定与学习证据历史
 	if latest.ID != 0 && latest.InputHash != hash {
 		if err := tx.Where("question_id = ? AND source = ?", id, "model").Delete(&QuestionConcept{}).Error; err != nil {
 			return job, err

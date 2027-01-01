@@ -2,6 +2,7 @@ package judge
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,5 +58,39 @@ func TestJudgeService_RemoteModeDoesNotFallbackToLocal(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "go-judge") {
 		t.Fatalf("应直接暴露真实的 go-judge 错误，实际: %v", err)
+	}
+}
+
+// TestGoJudgeClient_StdoutLimitRespectsImportConfig 验证正式判题按配置的单个测试点上限设置标准输出捕获大小，避免大输出测试点误判 OLE
+func TestGoJudgeClient_StdoutLimitRespectsImportConfig(t *testing.T) {
+	var capturedMax int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Cmd []CmdRequest `json:"cmd"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Cmd) == 1 && len(body.Cmd[0].Files) >= 2 {
+			capturedMax = body.Cmd[0].Files[1].Max
+		}
+		_ = json.NewEncoder(w).Encode([]CmdResponse{{Status: "Accepted", ExitStatus: 0, Files: map[string]string{"stdout": "ok\n"}}})
+	}))
+	defer srv.Close()
+
+	client := NewGoJudgeClient(srv.URL+"/run", 5)
+	if _, err := client.RunContext(context.Background(), "print('ok')", "python", []string{"1\n"}, 1000, 128); err != nil {
+		t.Fatalf("正式判题调用失败: %v", err)
+	}
+	wantRunMax := config.GetImportConfig().MaxSingleCaseBytes()
+	if capturedMax != wantRunMax {
+		t.Fatalf("正式判题 stdout 上限应为 %d 字节，实际 %d 字节", wantRunMax, capturedMax)
+	}
+
+	if _, err := client.DebugContext(context.Background(), "print('ok')", "python", "1\n", nil, 1000, 128); err != nil {
+		t.Fatalf("在线自测调用失败: %v", err)
+	}
+	if capturedMax != 1024*1024 {
+		t.Fatalf("在线自测 stdout 上限应保持 1 MiB（%d 字节），实际 %d 字节", 1024*1024, capturedMax)
 	}
 }

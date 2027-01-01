@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -289,7 +290,7 @@ func (s *ImportJobService) buildPreviewFromArchive(db *gorm.DB, archivePath, tok
 		}
 		size = info.Size()
 	}
-	pkg, parseErr := readPackageArchive(f, size)
+	pkg, parseErr := readPackageArchiveMetaOnly(f, size)
 	f.Close()
 	if parseErr != nil {
 		return nil, nil, &ArchiveError{Message: parseErr.Error()}
@@ -710,7 +711,7 @@ func (s *ImportJobService) ResumeJob(ctx context.Context, adminUUID, jobID strin
 			f.Close()
 			return nil, ErrImportPreviewExpired
 		}
-		pkg, parseErr := readPackageArchive(f, info.Size())
+		pkg, parseErr := readPackageArchiveMetaOnly(f, info.Size())
 		f.Close()
 		if parseErr != nil {
 			return nil, &ArchiveError{Message: parseErr.Error()}
@@ -1213,6 +1214,11 @@ func (s *ImportJobService) processJob(jobID string) {
 			prevResults = prevResults[:startIdx]
 		}
 		results = append(results, prevResults...)
+		// 断点续跑跳过已处理区间时立即释放其大测试点与插图内存
+		for idx := 0; idx < startIdx; idx++ {
+			pkg.Problems[idx].cases = nil
+			pkg.Problems[idx].assets = nil
+		}
 	}
 
 	persistProgress := func(current string) {
@@ -1403,17 +1409,29 @@ func (s *ImportJobService) processJob(jobID string) {
 		tx2Err = s.db.Transaction(func(tx *gorm.DB) error {
 			row.Content = rewrittenContent
 			row.ManualConcepts = !p.summary.AutoConcepts
-			if err := tx.Model(&row).Select("content", "manual_concepts").Updates(row).Error; err != nil {
+			// 使用 map 显式更新布尔字段，彻底杜绝 GORM 结构体零值跳过导致 manual_concepts 残留为 true 的隐患
+			if err := tx.Model(&row).Updates(map[string]any{
+				"content":         rewrittenContent,
+				"manual_concepts": !p.summary.AutoConcepts,
+			}).Error; err != nil {
 				return err
 			}
-			if strings.TrimSpace(p.editorial) != "" {
-				if err := tx.Create(&models.QuestionReference{
-					QuestionID: pk,
-					Editorial:  p.editorial,
-					Revision:   1,
-				}).Error; err != nil {
+			var refPtr *models.QuestionReference
+			if strings.TrimSpace(p.editorial) != "" || strings.TrimSpace(p.solutionCode) != "" {
+				refRecord := models.QuestionReference{
+					QuestionID:   pk,
+					Editorial:    p.editorial,
+					SolutionCode: p.solutionCode,
+					SolutionLang: p.solutionLang,
+					Revision:     1,
+				}
+				if err := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "question_id"}},
+					DoUpdates: clause.AssignmentColumns([]string{"editorial", "solution_code", "solution_lang", "revision", "updated_at"}),
+				}).Create(&refRecord).Error; err != nil {
 					return err
 				}
+				refPtr = &refRecord
 			}
 			if len(casesToInsert) > 0 {
 				if err := tx.Create(&casesToInsert).Error; err != nil {
@@ -1428,6 +1446,9 @@ func (s *ImportJobService) processJob(jobID string) {
 				if err := replaceSelection(tx, pk, p.ids); err != nil {
 					return err
 				}
+			}
+			if _, err := models.SyncQuestionCoordinate(tx, row, refPtr); err != nil {
+				return err
 			}
 			return models.EnqueueKnowledgeProjection(tx)
 		})
@@ -1547,6 +1568,9 @@ func (s *ImportJobService) processJob(jobID string) {
 
 		job.ProcessedProblems++
 		results = append(results, res)
+		// 当前题目已完成入库与自检，释放该题测试点与插图字节切片以降低大包处理内存占用
+		p.cases = nil
+		p.assets = nil
 		persistProgress(p.summary.QuestionID + " · 处理完成")
 	}
 

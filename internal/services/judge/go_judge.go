@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"patreonoj/internal/config"
 	"patreonoj/internal/models"
 )
 
@@ -75,7 +76,9 @@ func (c *GoJudgeClient) Run(code, language string, inputs []string, timeLimitMs,
 }
 
 func (c *GoJudgeClient) RunContext(ctx context.Context, code, language string, inputs []string, timeLimitMs, memoryLimitMB int64) ([]models.TestCaseResult, error) {
-	responses, err := c.execute(ctx, code, language, inputs, timeLimitMs, memoryLimitMB)
+	// 正式判题与标程自检按配置的单个测试点上限设置标准输出捕获大小，避免大输出测试点被误判为 OLE
+	maxStdoutBytes := config.GetImportConfig().MaxSingleCaseBytes()
+	responses, err := c.execute(ctx, code, language, inputs, timeLimitMs, memoryLimitMB, maxStdoutBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +89,7 @@ func (c *GoJudgeClient) RunContext(ctx context.Context, code, language string, i
 	return results, nil
 }
 
-func (c *GoJudgeClient) execute(ctx context.Context, code, language string, inputs []string, timeLimitMs, memoryLimitMB int64) ([]CmdResponse, error) {
+func (c *GoJudgeClient) execute(ctx context.Context, code, language string, inputs []string, timeLimitMs, memoryLimitMB, maxStdoutBytes int64) ([]CmdResponse, error) {
 	if len(inputs) == 0 {
 		return nil, errors.New("no test cases supplied")
 	}
@@ -113,7 +116,7 @@ func (c *GoJudgeClient) execute(ctx context.Context, code, language string, inpu
 	cmds := make([]CmdRequest, 0, len(inputs))
 	for _, input := range inputs {
 		in := input
-		cmd := CmdRequest{Env: []string{defaultJudgeEnv, "PYTHONIOENCODING=utf-8"}, Files: judgeFiles(&in), CPULimit: cpu, ClockLimit: clock, MemoryLimit: memory, ProcLimit: 64}
+		cmd := CmdRequest{Env: []string{defaultJudgeEnv, "PYTHONIOENCODING=utf-8"}, Files: judgeFiles(&in, maxStdoutBytes), CPULimit: cpu, ClockLimit: clock, MemoryLimit: memory, ProcLimit: 64}
 		switch language {
 		case "python":
 			cmd.Args = []string{"python3", "main.py"}
@@ -149,9 +152,9 @@ type DebugResult struct {
 	Comparison string `json:"comparison,omitempty"`
 }
 
-// DebugContext only executes user-provided input. It never loads judge data or updates progress.
+// DebugContext 仅使用用户自定义输入执行在线自测，不读取题库隐藏测试数据，也不改动解题进度
 func (c *GoJudgeClient) DebugContext(ctx context.Context, code, language, input string, expected *string, timeMS, memoryMB int64) (*DebugResult, error) {
-	responses, err := c.execute(ctx, code, language, []string{input}, timeMS, memoryMB)
+	responses, err := c.execute(ctx, code, language, []string{input}, timeMS, memoryMB, 1024*1024)
 	if err != nil {
 		return nil, err
 	}
@@ -176,13 +179,16 @@ func applyDebugComparison(result *DebugResult, expected *string) {
 	}
 }
 
-func judgeFiles(input *string) []*CmdFile {
-	return []*CmdFile{{Content: input}, {Name: "stdout", Max: 1024 * 1024}, {Name: "stderr", Max: 64 * 1024}}
+func judgeFiles(input *string, maxStdout int64) []*CmdFile {
+	if maxStdout <= 0 {
+		maxStdout = 1024 * 1024
+	}
+	return []*CmdFile{{Content: input}, {Name: "stdout", Max: maxStdout}, {Name: "stderr", Max: 64 * 1024}}
 }
 
 func (c *GoJudgeClient) compile(ctx context.Context, code, language string) (string, string, error) {
 	artifact := "main"
-	cmd := CmdRequest{Env: []string{defaultJudgeEnv}, Files: judgeFiles(new(string)), CPULimit: 10_000_000_000, ClockLimit: 15_000_000_000, MemoryLimit: 512 * 1024 * 1024, ProcLimit: 64}
+	cmd := CmdRequest{Env: []string{defaultJudgeEnv}, Files: judgeFiles(new(string), 1024*1024), CPULimit: 10_000_000_000, ClockLimit: 15_000_000_000, MemoryLimit: 512 * 1024 * 1024, ProcLimit: 64}
 	switch language {
 	case "cpp":
 		cmd.Args = []string{"g++", "main.cpp", "-o", artifact, "-O2", "-std=c++17"}
@@ -267,13 +273,14 @@ func (c *GoJudgeClient) post(ctx context.Context, address string, body []byte) (
 		io.Copy(io.Discard, io.LimitReader(response.Body, 64*1024))
 		return nil, response.StatusCode, nil
 	}
-	// Bound malformed upstream responses without buffering arbitrary amounts of data.
-	data, err := io.ReadAll(io.LimitReader(response.Body, 64*1024*1024+1))
+	// 按当前单题测试数据上限并预留 JSON 转义冗余限制上游响应体大小，防止大输出题目被截断或无界缓冲
+	maxRespBytes := config.GetImportConfig().MaxProblemIOBytes() + (64 << 20)
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxRespBytes+1))
 	if err != nil {
 		return nil, response.StatusCode, err
 	}
-	if len(data) > 64*1024*1024 {
-		return nil, response.StatusCode, errors.New("go-judge response exceeds size limit")
+	if int64(len(data)) > maxRespBytes {
+		return nil, response.StatusCode, errors.New("go-judge 响应体超出大小上限")
 	}
 	var results []CmdResponse
 	if err := json.Unmarshal(data, &results); err != nil {

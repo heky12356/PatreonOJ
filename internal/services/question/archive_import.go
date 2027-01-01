@@ -216,6 +216,25 @@ func applyPackage(ctx context.Context, db *gorm.DB, pkg *parsedPackage, status s
 				return err
 			}
 			meta.ID = row.Id
+			// 若附带参考标程源码，一并持久化并触发三源四维坐标提取，确保新题零孤岛入图
+			if strings.TrimSpace(p.solutionCode) != "" {
+				refRecord := models.QuestionReference{
+					QuestionID:   row.Id,
+					Editorial:    p.editorial,
+					SolutionCode: p.solutionCode,
+					SolutionLang: p.solutionLang,
+					Revision:     1,
+				}
+				if err := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "question_id"}},
+					DoUpdates: clause.AssignmentColumns([]string{"editorial", "solution_code", "solution_lang", "revision", "updated_at"}),
+				}).Create(&refRecord).Error; err != nil {
+					return err
+				}
+				if _, err := models.SyncQuestionCoordinate(tx, row, &refRecord); err != nil {
+					return err
+				}
+			}
 			// 若包含 v2 题面插图，上传并重写题面中的图片链接
 			if len(p.assets) > 0 {
 				for _, asset := range p.assets {

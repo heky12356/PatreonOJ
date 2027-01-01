@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// A nil field means omitted. Only an explicit empty array clears the selection.
+// IDSelection 表示概念 ID 选择集：nil 代表字段省略，显式空切片才清空选择
 type IDSelection []uint
 
 func (ids *IDSelection) UnmarshalJSON(data []byte) error {
@@ -25,14 +25,14 @@ func (ids *IDSelection) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-const PracticeCondition = "review_status = 'approved' AND role IN ('practice','assesses') AND source IN ('manual','tag','auto_tag')"
+const PracticeCondition = "review_status = 'approved' AND role IN ('practice','assesses') AND source IN ('manual','tag','auto_tag','code_ast')"
 
 func PracticeLinks(db *gorm.DB) *gorm.DB {
 	approved := db.Model(&KnowledgeConcept{}).Select("id").Where("review_status = 'approved'")
 	return db.Model(&QuestionConcept{}).Where(PracticeCondition).Where("concept_id IN (?)", approved)
 }
 
-// Auto links are replaceable. A manual selection (even empty) freezes the question.
+// SyncQuestionConcepts 自动同步题目标签关联并保留人工关联；人工指定（含显式清空）后冻结自动同步
 func SyncQuestionConcepts(tx *gorm.DB, q Question) error {
 	if q.Id <= 0 || q.ManualConcepts {
 		return nil
@@ -43,7 +43,7 @@ func SyncQuestionConcepts(tx *gorm.DB, q Question) error {
 	}
 	keep := map[uint]bool{}
 	for _, l := range links {
-		if l.Source != "auto_tag" && !(l.Source == "tag" && l.ReviewStatus == "pending" && l.Role == "practice") {
+		if l.Source != "auto_tag" && l.Source != "code_ast" && !(l.Source == "tag" && l.ReviewStatus == "pending" && l.Role == "practice") {
 			keep[l.ConceptID] = true
 		}
 	}
@@ -55,7 +55,7 @@ func SyncQuestionConcepts(tx *gorm.DB, q Question) error {
 		if err := tx.Where("name = ?", name).Limit(1).Find(&a).Error; err != nil {
 			return err
 		}
-		// Only catalog maintenance may introduce or approve a knowledge concept.
+		// 仅由知识目录维护创建或审核概念，题目标签同步不会擅自新增未审核概念
 		if a.ConceptID == 0 {
 			continue
 		}
@@ -68,14 +68,17 @@ func SyncQuestionConcepts(tx *gorm.DB, q Question) error {
 		}
 		keep[c.ID] = true
 		link := QuestionConcept{QuestionID: q.Id, ConceptID: c.ID, Source: "auto_tag", Role: "practice", Weight: 1, Confidence: 1, ReviewStatus: "approved"}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&link).Error; err != nil {
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "question_id"}, {Name: "concept_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"role", "weight", "source", "confidence", "review_status"}),
+		}).Create(&link).Error; err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// QuestionTags preserves spaces and slashes inside labels such as "0/1 背包".
+// QuestionTags 拆分题目标签并保留标签内部的空格与斜杠（例如 "0/1 背包"）
 func QuestionTags(raw string) []string {
 	seen := map[string]bool{}
 	var tags []string
@@ -91,7 +94,7 @@ func QuestionTags(raw string) []string {
 	return tags
 }
 
-// PracticeBranchIDs returns the root and all approved descendants, including shared children.
+// PracticeBranchIDs 返回指定概念节点及其全部已审核子孙概念 ID（兼容多父共享子节点）
 func PracticeBranchIDs(db *gorm.DB, key string) ([]uint, error) {
 	var root KnowledgeConcept
 	if err := db.Select("id").Where("`key` = ? AND review_status = 'approved'", key).First(&root).Error; err != nil {

@@ -115,7 +115,9 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 		learningRouter.POST("/concept-edges", middleware.RequirePermission("admin"), learningCtrl.SaveConceptEdge)
 		learningRouter.GET("/map/branches/:key", learningCtrl.MapBranch)
 		learningRouter.GET("/questions/:id/knowledge", learningCtrl.QuestionLocation)
+		learningRouter.GET("/questions/:id/navigation", learningCtrl.QuestionNavigation)
 		learningRouter.GET("/map", learningCtrl.GlobalMap)
+		learningRouter.GET("/map/topology", learningCtrl.MapTopology)
 		learningRouter.GET("/map/concepts/:key/questions", learningCtrl.BranchQuestions)
 		learningRouter.GET("/tags", learningCtrl.Tags)
 		learningRouter.GET("/tags/admin", middleware.RequirePermission("admin"), learningCtrl.AdminTags)
@@ -123,6 +125,15 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 		learningRouter.GET("/users/:uuid/feedback", learningCtrl.GetUserFeedback)
 		learningRouter.GET("/users/:uuid/questions/:id/recommendations", learningCtrl.RecommendByQuestion)
 		learningRouter.GET("/questions/:id/graph", learningCtrl.GetQuestionGraph)
+
+		adminLearningRouter := learningRouter.Group("/admin").Use(middleware.RequirePermission("admin"))
+		{
+			adminLearningRouter.GET("/unmapped-tags", learningCtrl.UnmappedTags)
+			adminLearningRouter.POST("/unmapped-tags/resolve", learningCtrl.ResolveUnmappedTags)
+			adminLearningRouter.POST("/rebuild-coordinates", learningCtrl.RebuildCoordinates)
+			adminLearningRouter.GET("/coordinate-inbox", learningCtrl.CoordinateInbox)
+			adminLearningRouter.POST("/coordinate-inbox/confirm", learningCtrl.ConfirmCoordinateInbox)
+		}
 	}
 
 	var packageStore questionsvc.ArchiveStore
@@ -152,6 +163,7 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 	{
 		questionAuthRouter.GET("/:id/concepts", questionCtrl.Selection)
 		questionAuthRouter.PUT("/:id/reference", learningCtrl.Reference)
+		questionAuthRouter.GET("/import/limits", questionCtrl.ImportLimitsHandler())
 		questionAuthRouter.POST("/import/preview", questionCtrl.PreviewImportHandler(importJobSvc))
 		questionAuthRouter.POST("/import/jobs", questionCtrl.StartImportJobHandler(importJobSvc))
 		questionAuthRouter.GET("/import/jobs/:id", questionCtrl.GetImportJobHandler(importJobSvc))

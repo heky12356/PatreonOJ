@@ -52,12 +52,19 @@ judge:
     max_memory: 256
     # ms为单位
     max_time: 5000
-    max_output_size: 1024
+    max_output_size: 65536 # KiB（默认 64 MiB，避免大输出测试点误判 OLE）
     max_work_size: 256 # MiB；/work 使用 tmpfs，不挂载宿主目录
     docker_image_go: golang:1.22-bookworm
     docker_image_cpp: gcc:13-bookworm
     docker_image_python: python:3.12-bookworm
     docker_image_java: eclipse-temurin:21-jdk
+
+# 题包导入与测试数据容量配置（单位：MiB；未配置或填 0 时自动回退为默认值）
+import:
+  max_archive_mb: 256 # v2 题包单个 ZIP 压缩包上限（默认 256 MiB）
+  max_expanded_mb: 512 # v2 题包解压后总大小上限（默认 512 MiB）
+  max_problem_io_mb: 256 # 单题所有测试用例输入输出总大小上限（默认 256 MiB）
+  max_single_case_mb: 64 # 单个测试点输入或输出文件上限（默认 64 MiB）
 
 # 图数据库配置
 graph_database:

@@ -20,7 +20,7 @@ problem-pack-v2.zip
     ├── samples/                 # 【必填】公开样例（至少 1 组 .in + .out/.ans，单文件 ≤ 64 KiB）
     │   ├── 01.in
     │   └── 01.out
-    ├── tests/                   # 【必填】隐藏测试（至少 1 组 .in + .out/.ans，单文件 ≤ 16 MiB）
+    ├── tests/                   # 【必填】隐藏测试（至少 1 组 .in + .out/.ans，单文件默认 ≤ 64 MiB）
     │   ├── cases.json           # 【选填】测试点说明元数据（name / note / purpose）
     │   ├── 01.in
     │   └── 01.out
@@ -30,15 +30,16 @@ problem-pack-v2.zip
 
 ### 容量与安全限制
 
-| 限制项 | `problem-v1`（旧版兼容） | `problem-v2`（推荐） |
+| 限制项 | `problem-v1`（旧版兼容） | `problem-v2`（推荐，默认值可通过 `config.yaml` 中 `import.*` 调整） |
 | :--- | :--- | :--- |
-| ZIP 压缩包上限 | 32 MiB | 128 MiB |
-| 解压后总大小上限 | 64 MiB | 256 MiB |
+| ZIP 压缩包上限 | 32 MiB | 默认 256 MiB（`import.max_archive_mb`） |
+| 解压后总大小上限 | 64 MiB | 默认 512 MiB（`import.max_expanded_mb`） |
 | 压缩包总条目上限 | 1,000 | 4,000 |
 | 单包题目数量 | 1 ～ 50 题 | 1 ～ 100 题 |
 | `statement.md` / `editorial.md` 上限 | 65,535 字节 | 512 KiB |
 | 单题样例 + 隐藏测试点数量 | 各至少 1 组，合计 ≤ 100 组 | 各至少 1 组，合计 ≤ 100 组 |
-| 单题所有测试点输入输出总量 | 无额外上限（受整包限制） | ≤ 64 MiB |
+| 单个隐藏测试点文件上限 | ≤ 16 MiB | 默认 ≤ 64 MiB（`import.max_single_case_mb`） |
+| 单题所有测试点输入输出总量 | 无额外上限（受整包限制） | 默认 ≤ 256 MiB（`import.max_problem_io_mb`） |
 | 题面插图（`assets/`） | 不支持 | 单图 ≤ 8 MiB，宽高 `1..12000`，总像素 ≤ 4,000 万，禁止 SVG |
 | 参考标程（`solutions/`） | 不支持 | 单文件 ≤ 256 KiB，仅限 `.cpp/.cc/.py/.java/.go` |
 
@@ -124,7 +125,7 @@ problem-pack-v2.zip
 所有导入接口均需管理员权限：
 
 1. **上传预览与暂存：`POST /question/import/preview`**
-   - 使用 `multipart/form-data`，字段名 `file`（上限 128 MiB）。
+   - 使用 `multipart/form-data`，字段名 `file`（默认上限 256 MiB，可通过 `import.max_archive_mb` 调整；管理员可通过 `GET /question/import/limits` 查询当前生效上限）。
    - 流式写入服务端受控临时文件并校验结构与元数据，查询库内同 `question_id` 的已有已发布版本与草稿数量（**遇重号不再报 409 拒收整包**）。
    - 返回 `200 OK` 及 `preview_token`（有效期 30 分钟，确认导入时无需重传 ZIP）、`format_version`、`has_any_solution`、`duplicate_count` 以及逐题预览摘要 `problems`。
 

@@ -21,31 +21,46 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"patreonoj/internal/config"
 	"patreonoj/internal/models"
 )
 
 const (
 	// MaxArchiveSize 为 v1 题包单文件压缩包上限（32 MiB）
 	MaxArchiveSize = 32 << 20
-	// MaxArchiveSizeV2 为 v2 题包单文件压缩包上限（128 MiB）
-	MaxArchiveSizeV2 = 128 << 20
+	// MaxArchiveSizeV2 为 v2 题包单文件压缩包默认上限（256 MiB，可通过配置文件 import.max_archive_mb 调整）
+	MaxArchiveSizeV2 = config.DefaultImportMaxArchiveMB << 20
+	// MaxProblemsV2 为 v2 题包单次最多包含的题目数量
+	MaxProblemsV2 = 100
 
 	maxExpandedSize      = 64 << 20
-	maxExpandedSizeV2    = 256 << 20
+	maxExpandedSizeV2    = config.DefaultImportMaxExpandedMB << 20
 	maxArchiveEntriesV1  = 1000
 	maxArchiveEntriesV2  = 4000
 	maxProblemsV1        = 50
-	maxProblemsV2        = 100
+	maxProblemsV2        = MaxProblemsV2
 	maxStatementSizeV1   = 65535
 	maxStatementSizeV2   = 512 << 10
 	maxAssetSizeV2       = 8 << 20
 	maxSolutionSizeV2    = 256 << 10
-	maxProblemIOBytesV2  = 64 << 20
+	maxProblemIOBytesV2  = config.DefaultImportMaxProblemIOMB << 20
+	maxTestCaseSizeV1    = 16 << 20
+	maxTestCaseSizeV2    = config.DefaultImportMaxSingleCaseMB << 20
 	maxAssetDimension    = 12000
 	maxAssetTotalPixels  = 40000000
 	maxCasesMetaSizeV2   = 512 << 10
 	maxMetadataFileBytes = 64 << 10
 )
+
+// CurrentMaxArchiveSizeV2 返回当前生效的 v2 题包压缩包上限字节数（读取后端配置并自动回退默认值）
+func CurrentMaxArchiveSizeV2() int64 {
+	return config.GetImportConfig().MaxArchiveBytes()
+}
+
+// CurrentMaxArchiveMBV2 返回当前生效的 v2 题包压缩包上限（单位：MiB）
+func CurrentMaxArchiveMBV2() int {
+	return config.GetImportConfig().MaxArchiveMB
+}
 
 var packageID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
@@ -158,8 +173,20 @@ func readPackage(src io.ReaderAt, size int64) ([]packageProblem, error) {
 
 // readPackageArchive 直接从 ZIP 只读流解析 v1/v2 题包，绝不落盘解包或执行包内任何文件
 func readPackageArchive(src io.ReaderAt, size int64) (*parsedPackage, error) {
-	if size <= 0 || size > MaxArchiveSizeV2 {
-		return nil, errors.New("ZIP 文件为空或超过 128 MiB")
+	return parsePackageArchive(src, size, true)
+}
+
+// readPackageArchiveMetaOnly 完整校验 ZIP 题包与全部测试点内容，但在单题校验完成后立即释放测试数据与插图字节切片以降低预览阶段内存峰值
+func readPackageArchiveMetaOnly(src io.ReaderAt, size int64) (*parsedPackage, error) {
+	return parsePackageArchive(src, size, false)
+}
+
+// parsePackageArchive 按当前生效的容量配置流式校验并解析 v1/v2 题包；keepPayloads 为 false 时仅保留摘要元数据
+func parsePackageArchive(src io.ReaderAt, size int64, keepPayloads bool) (*parsedPackage, error) {
+	impCfg := config.GetImportConfig()
+	maxArchiveV2 := impCfg.MaxArchiveBytes()
+	if size <= 0 || size > maxArchiveV2 {
+		return nil, fmt.Errorf("ZIP 文件为空或超过 %d MiB", impCfg.MaxArchiveMB)
 	}
 	z, err := zip.NewReader(src, size)
 	if err != nil {
@@ -211,6 +238,7 @@ func readPackageArchive(src io.ReaderAt, size int64) (*parsedPackage, error) {
 	formatVersion := 1
 	var manifest *packageManifest
 	manifestName := ""
+	var manifestSize int64
 	if len(manifestEntries) == 1 {
 		manifestName = manifestEntries[0].name
 		pkgRoot := strings.TrimSuffix(manifestName, "package.json")
@@ -228,6 +256,7 @@ func readPackageArchive(src io.ReaderAt, size int64) (*parsedPackage, error) {
 			return nil, fmt.Errorf("%s：%w", manifestName, err)
 		}
 		manifest = m
+		manifestSize = int64(len(raw))
 		if m.FormatVersion == 2 {
 			formatVersion = 2
 		}
@@ -293,104 +322,129 @@ func readPackageArchive(src io.ReaderAt, size int64) (*parsedPackage, error) {
 		return "", "", false
 	}
 
-	// 第二阶段：按对应版本的单文件上限与内容类型逐个读取文件
-	remaining := int64(maxExpandedSize)
-	statementLimit := int64(maxStatementSizeV1)
-	if formatVersion == 2 {
-		remaining = maxExpandedSizeV2
-		statementLimit = maxStatementSizeV2
+	// 先按题目目录归组全部条目，确保任何孤立未识别文件在解压大测试点前即被拦截
+	problemEntries := make(map[string][]zipEntryInfo, len(roots))
+	for _, entry := range entries {
+		if entry.name == manifestName {
+			continue
+		}
+		root, _, matched := matchRoot(entry.name)
+		if !matched {
+			return nil, fmt.Errorf("未识别的文件 %s，请按模板整理目录", entry.name)
+		}
+		problemEntries[root] = append(problemEntries[root], entry)
 	}
 
-	textFiles := make(map[string][]byte, len(entries))
-	binaryAssets := make(map[string][]byte)
-	for _, entry := range entries {
-		name := entry.name
-		if name == manifestName {
-			remaining -= int64(len(metaFiles[name]))
-			continue
+	// 第二阶段：按对应版本的单文件上限与内容类型逐题读取并校验，避免在预览阶段同时驻留整包大测试点
+	remaining := int64(maxExpandedSize)
+	statementLimit := int64(maxStatementSizeV1)
+	singleCaseLimit := int64(maxTestCaseSizeV1)
+	if formatVersion == 2 {
+		remaining = impCfg.MaxExpandedBytes()
+		statementLimit = maxStatementSizeV2
+		singleCaseLimit = impCfg.MaxSingleCaseBytes()
+	}
+	if manifestSize > 0 {
+		if manifestSize > remaining {
+			return nil, fmt.Errorf("%s 超出解压总量限制", manifestName)
 		}
-		if raw, ok := metaFiles[name]; ok {
-			if int64(len(raw)) > remaining {
-				return nil, fmt.Errorf("%s 超出解压总量限制", name)
-			}
-			remaining -= int64(len(raw))
-			textFiles[name] = raw
-			continue
-		}
-
-		_, rel, matched := matchRoot(name)
-		if !matched {
-			return nil, fmt.Errorf("未识别的文件 %s，请按模板整理目录", name)
-		}
-
-		if formatVersion == 2 && strings.HasPrefix(rel, "assets/") {
-			sub := strings.TrimPrefix(rel, "assets/")
-			if sub == "" || strings.Contains(sub, "/") {
-				return nil, fmt.Errorf("插图路径 %s 不支持多级子目录", name)
-			}
-			ext := strings.ToLower(path.Ext(sub))
-			if ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".gif" {
-				return nil, fmt.Errorf("题面插图 %s 格式不受支持，仅允许 PNG、JPG、JPEG、GIF", name)
-			}
-			limit := min(remaining, int64(maxAssetSizeV2))
-			if entry.file.UncompressedSize64 > uint64(limit) {
-				return nil, fmt.Errorf("插图 %s 超出 8 MiB 单图限制或整包解压上限", name)
-			}
-			data, err := readRawZipFile(entry.file, name, limit)
-			if err != nil {
-				return nil, err
-			}
-			remaining -= int64(len(data))
-			binaryAssets[name] = data
-			continue
-		}
-
-		limit := min(remaining, int64(16<<20))
-		switch rel {
-		case "statement.md", "editorial.md":
-			limit = min(limit, statementLimit)
-		case "tests/cases.json":
-			if formatVersion == 2 {
-				limit = min(limit, maxCasesMetaSizeV2)
-			}
-		default:
-			if formatVersion == 2 && strings.HasPrefix(rel, "solutions/") {
-				limit = min(limit, maxSolutionSizeV2)
-			}
-		}
-		if entry.file.UncompressedSize64 > uint64(limit) {
-			if formatVersion == 1 {
-				return nil, fmt.Errorf("%s 超出单文件限制或解压总量超过 64 MiB", name)
-			}
-			return nil, fmt.Errorf("%s 超出单文件限制或解压总量超过 256 MiB", name)
-		}
-		data, err := readUTF8ZipFile(entry.file, name, limit)
-		if err != nil {
-			return nil, err
-		}
-		remaining -= int64(len(data))
-		textFiles[name] = data
+		remaining -= manifestSize
 	}
 
 	ids := make(map[string]bool, len(roots))
 	problems := make([]packageProblem, 0, len(roots))
 	for _, root := range roots {
-		p, err := readProblem(textFiles, binaryAssets, root, formatVersion, manifest)
+		rootEntries := problemEntries[root]
+		textFiles := make(map[string][]byte, len(rootEntries))
+		binaryAssets := make(map[string][]byte)
+		for _, entry := range rootEntries {
+			name := entry.name
+			if raw, ok := metaFiles[name]; ok {
+				if int64(len(raw)) > remaining {
+					return nil, fmt.Errorf("%s 超出解压总量限制", name)
+				}
+				remaining -= int64(len(raw))
+				textFiles[name] = raw
+				continue
+			}
+
+			rel := strings.TrimPrefix(name, root)
+			if formatVersion == 2 && strings.HasPrefix(rel, "assets/") {
+				sub := strings.TrimPrefix(rel, "assets/")
+				if sub == "" || strings.Contains(sub, "/") {
+					return nil, fmt.Errorf("插图路径 %s 不支持多级子目录", name)
+				}
+				ext := strings.ToLower(path.Ext(sub))
+				if ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".gif" {
+					return nil, fmt.Errorf("题面插图 %s 格式不受支持，仅允许 PNG、JPG、JPEG、GIF", name)
+				}
+				limit := min(remaining, int64(maxAssetSizeV2))
+				if entry.file.UncompressedSize64 > uint64(limit) {
+					return nil, fmt.Errorf("插图 %s 超出 8 MiB 单图限制或整包解压上限", name)
+				}
+				data, err := readRawZipFile(entry.file, name, limit)
+				if err != nil {
+					return nil, err
+				}
+				remaining -= int64(len(data))
+				binaryAssets[name] = data
+				continue
+			}
+
+			limit := min(remaining, singleCaseLimit)
+			switch rel {
+			case "statement.md", "editorial.md":
+				limit = min(limit, statementLimit)
+			case "tests/cases.json":
+				if formatVersion == 2 {
+					limit = min(limit, maxCasesMetaSizeV2)
+				}
+			default:
+				if formatVersion == 2 && strings.HasPrefix(rel, "solutions/") {
+					limit = min(limit, maxSolutionSizeV2)
+				}
+			}
+			if entry.file.UncompressedSize64 > uint64(limit) {
+				if formatVersion == 1 {
+					return nil, fmt.Errorf("%s 超出单文件限制或解压总量超过 64 MiB", name)
+				}
+				return nil, fmt.Errorf("%s 超出单文件（%d MiB）限制或解压总量超过 %d MiB", name, impCfg.MaxSingleCaseMB, impCfg.MaxExpandedMB)
+			}
+			data, err := readUTF8ZipFile(entry.file, name, limit)
+			if err != nil {
+				return nil, err
+			}
+			remaining -= int64(len(data))
+			textFiles[name] = data
+		}
+
+		p, err := readProblem(textFiles, binaryAssets, root, formatVersion, manifest, impCfg)
 		if err != nil {
 			return nil, fmt.Errorf("%sproblem.json 所在目录：%w", root, err)
+		}
+		if len(textFiles) > 0 {
+			for name := range textFiles {
+				return nil, fmt.Errorf("未识别的文件 %s，请按模板整理目录", name)
+			}
+		}
+		if len(binaryAssets) > 0 {
+			for name := range binaryAssets {
+				return nil, fmt.Errorf("未识别的插图文件 %s，请按模板整理目录", name)
+			}
 		}
 		key := strings.ToLower(p.summary.QuestionID)
 		if ids[key] {
 			return nil, fmt.Errorf("题包内题号重复：%s", p.summary.QuestionID)
 		}
 		ids[key] = true
+		if !keepPayloads {
+			// 预览模式已完成全量安全与容量校验，释放大测试点与插图字节切片以降低内存峰值
+			p.cases = nil
+			p.assets = nil
+			p.editorial = ""
+			p.solutionCode = ""
+		}
 		problems = append(problems, p)
-	}
-	for name := range textFiles {
-		return nil, fmt.Errorf("未识别的文件 %s，请按模板整理目录", name)
-	}
-	for name := range binaryAssets {
-		return nil, fmt.Errorf("未识别的插图文件 %s，请按模板整理目录", name)
 	}
 
 	return &parsedPackage{
@@ -469,7 +523,7 @@ func parsePackageManifest(raw []byte) (*packageManifest, error) {
 	return &m, nil
 }
 
-func readProblem(files map[string][]byte, binaryAssets map[string][]byte, root string, formatVersion int, manifest *packageManifest) (packageProblem, error) {
+func readProblem(files map[string][]byte, binaryAssets map[string][]byte, root string, formatVersion int, manifest *packageManifest, impCfg config.ImportConfig) (packageProblem, error) {
 	var p packageProblem
 	take := func(name string) []byte {
 		data := files[root+name]
@@ -621,8 +675,13 @@ func readProblem(files map[string][]byte, binaryAssets map[string][]byte, root s
 			inData := files[name]
 			outData := files[out]
 			if formatVersion == 2 {
-				inData = bytes.ReplaceAll(inData, []byte("\r\n"), []byte("\n"))
-				outData = bytes.ReplaceAll(outData, []byte("\r\n"), []byte("\n"))
+				// 仅在包含 CRLF 时执行替换，避免对已规范化的大测试点重复拷贝整段字节切片
+				if bytes.Contains(inData, []byte("\r\n")) {
+					inData = bytes.ReplaceAll(inData, []byte("\r\n"), []byte("\n"))
+				}
+				if bytes.Contains(outData, []byte("\r\n")) {
+					outData = bytes.ReplaceAll(outData, []byte("\r\n"), []byte("\n"))
+				}
 			}
 			hidden := dir == "tests/"
 			if hidden {
@@ -634,8 +693,8 @@ func readProblem(files map[string][]byte, binaryAssets map[string][]byte, root s
 				p.summary.Samples++
 			}
 			totalProblemIO += int64(len(inData)) + int64(len(outData))
-			if formatVersion == 2 && totalProblemIO > maxProblemIOBytesV2 {
-				return p, errors.New("单题所有测试用例输入输出总大小不能超过 64 MiB")
+			if formatVersion == 2 && totalProblemIO > impCfg.MaxProblemIOBytes() {
+				return p, fmt.Errorf("单题所有测试用例输入输出总大小不能超过 %d MiB", impCfg.MaxProblemIOMB)
 			}
 			stem := strings.TrimPrefix(base, prefix)
 			note := ""

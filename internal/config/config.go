@@ -24,9 +24,77 @@ type Config struct {
 	GraphDatabase GraphDatabaseConfig `mapstructure:"graph_database"`
 	Server        ServerConfig        `mapstructure:"server"`
 	Judge         JudgeConfig         `mapstructure:"judge"`
+	Import        ImportConfig        `mapstructure:"import"`
 	OSS           OSSConfig           `mapstructure:"oss"`
 	Avatar        AvatarConfig        `mapstructure:"avatar"`
 	AI            AIConfig            `mapstructure:"ai"`
+}
+
+const (
+	// DefaultImportMaxArchiveMB 为 v2 题包单个压缩包默认大小上限（MiB）
+	DefaultImportMaxArchiveMB = 256
+	// DefaultImportMaxExpandedMB 为 v2 题包解压后总大小默认上限（MiB）
+	DefaultImportMaxExpandedMB = 512
+	// DefaultImportMaxProblemIOMB 为单题所有测试用例输入输出总大小默认上限（MiB）
+	DefaultImportMaxProblemIOMB = 256
+	// DefaultImportMaxSingleCaseMB 为单个测试点输入或输出文件默认大小上限（MiB）
+	DefaultImportMaxSingleCaseMB = 64
+)
+
+// ImportConfig 题包导入与评测测试数据容量上限配置（单位：MiB）
+type ImportConfig struct {
+	MaxArchiveMB    int `mapstructure:"max_archive_mb"`
+	MaxExpandedMB   int `mapstructure:"max_expanded_mb"`
+	MaxProblemIOMB  int `mapstructure:"max_problem_io_mb"`
+	MaxSingleCaseMB int `mapstructure:"max_single_case_mb"`
+}
+
+// Normalized 返回经过默认值回退处理后的题包导入容量配置，保证各上限均为正数
+func (c ImportConfig) Normalized() ImportConfig {
+	if c.MaxArchiveMB <= 0 {
+		c.MaxArchiveMB = DefaultImportMaxArchiveMB
+	}
+	if c.MaxExpandedMB <= 0 {
+		c.MaxExpandedMB = DefaultImportMaxExpandedMB
+	}
+	if c.MaxProblemIOMB <= 0 {
+		c.MaxProblemIOMB = DefaultImportMaxProblemIOMB
+	}
+	if c.MaxSingleCaseMB <= 0 {
+		c.MaxSingleCaseMB = DefaultImportMaxSingleCaseMB
+	}
+	return c
+}
+
+// MaxArchiveBytes 返回 v2 题包单个压缩包上限字节数
+func (c ImportConfig) MaxArchiveBytes() int64 {
+	return int64(c.Normalized().MaxArchiveMB) << 20
+}
+
+// MaxExpandedBytes 返回 v2 题包解压后总大小上限字节数
+func (c ImportConfig) MaxExpandedBytes() int64 {
+	return int64(c.Normalized().MaxExpandedMB) << 20
+}
+
+// MaxProblemIOBytes 返回单题所有测试用例输入输出总大小上限字节数
+func (c ImportConfig) MaxProblemIOBytes() int64 {
+	return int64(c.Normalized().MaxProblemIOMB) << 20
+}
+
+// MaxSingleCaseBytes 返回单个测试点输入或输出文件上限字节数
+func (c ImportConfig) MaxSingleCaseBytes() int64 {
+	return int64(c.Normalized().MaxSingleCaseMB) << 20
+}
+
+// GetImportConfig 读取当前生效的题包导入容量配置；当全局配置未初始化或字段为 0 时自动回退到默认值
+func GetImportConfig() ImportConfig {
+	configFileMu.Lock()
+	cfg := GlobalConfig
+	configFileMu.Unlock()
+	if cfg == nil {
+		return (ImportConfig{}).Normalized()
+	}
+	return cfg.Import.Normalized()
 }
 
 // AvatarConfig 头像缓存与上游服务配置
@@ -220,9 +288,15 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("judge.local.sandbox_dir", "./sandbox")
 	v.SetDefault("judge.local.max_memory", 128)
 	v.SetDefault("judge.local.max_time", 5000)
-	v.SetDefault("judge.local.max_output_size", 1024)
+	v.SetDefault("judge.local.max_output_size", 65536)
 	v.SetDefault("judge.local.max_work_size", 256)
 	v.SetDefault("judge.local.supported_languages", []string{"go", "python", "cpp", "java"})
+
+	// 题包导入与测试数据容量默认配置（单位：MiB）
+	v.SetDefault("import.max_archive_mb", DefaultImportMaxArchiveMB)
+	v.SetDefault("import.max_expanded_mb", DefaultImportMaxExpandedMB)
+	v.SetDefault("import.max_problem_io_mb", DefaultImportMaxProblemIOMB)
+	v.SetDefault("import.max_single_case_mb", DefaultImportMaxSingleCaseMB)
 
 	v.SetDefault("judge.go_judge.max_memory", 256)
 	v.SetDefault("judge.go_judge.max_time", 5000)
@@ -321,8 +395,41 @@ func (c *Config) Validate() error {
 	if c.Judge.Mode == "remote" && (!c.Judge.GoJudge.Enabled || strings.TrimSpace(c.Judge.GoJudge.APIURL) == "") {
 		return fmt.Errorf("remote judge requires go_judge.enabled=true and a valid api_url")
 	}
+	if err := c.validateImport(); err != nil {
+		return err
+	}
 	if err := c.validateAvatar(); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateImport 校验并补齐题包导入与测试数据容量配置，未填写（0）时自动回退至默认值
+func (c *Config) validateImport() error {
+	imp := &c.Import
+	if imp.MaxArchiveMB < 0 {
+		return fmt.Errorf("import.max_archive_mb 不能为负数")
+	}
+	if imp.MaxArchiveMB == 0 {
+		imp.MaxArchiveMB = DefaultImportMaxArchiveMB
+	}
+	if imp.MaxExpandedMB < 0 {
+		return fmt.Errorf("import.max_expanded_mb 不能为负数")
+	}
+	if imp.MaxExpandedMB == 0 {
+		imp.MaxExpandedMB = DefaultImportMaxExpandedMB
+	}
+	if imp.MaxProblemIOMB < 0 {
+		return fmt.Errorf("import.max_problem_io_mb 不能为负数")
+	}
+	if imp.MaxProblemIOMB == 0 {
+		imp.MaxProblemIOMB = DefaultImportMaxProblemIOMB
+	}
+	if imp.MaxSingleCaseMB < 0 {
+		return fmt.Errorf("import.max_single_case_mb 不能为负数")
+	}
+	if imp.MaxSingleCaseMB == 0 {
+		imp.MaxSingleCaseMB = DefaultImportMaxSingleCaseMB
 	}
 	return nil
 }

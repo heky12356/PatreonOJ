@@ -63,17 +63,46 @@ func (s *LearningService) ConceptCatalog(query string, page, size int) (*Concept
 	page = max(1, page)
 	size = min(120, max(1, size))
 	query = models.NormalizeSkill(query)
-	base := s.db.Model(&models.KnowledgeConcept{}).Where("review_status = ?", "approved")
-	if query != "" {
-		base = base.Where("INSTR(LOWER(name), ?) > 0 OR id IN (?)", query, s.db.Model(&models.KnowledgeConceptAlias{}).Select("concept_id").Where("INSTR(name, ?) > 0", query))
-	}
-	out := &ConceptCatalog{Items: []ConceptSummary{}, Page: page, PageSize: size}
-	if err := base.Count(&out.Total).Error; err != nil {
+	snap, err := s.loadTopologySnapshot()
+	if err != nil {
 		return nil, err
 	}
-	counts := s.db.Table("question_concept qc").Select("COUNT(*)").Joins("JOIN question q ON q.id = qc.question_id").Where("qc.review_status = 'approved' AND qc.source IN ('manual','tag','auto_tag') AND qc.role IN ('practice','assesses') AND qc.concept_id = knowledge_concept.id AND q.status = ?", "published")
-	err := base.Select("knowledge_concept.*, (?) AS question_count", counts).Order("name ASC, id ASC").Offset((page - 1) * size).Limit(size).Scan(&out.Items).Error
-	return out, err
+	matched := make([]ConceptSummary, 0, len(snap.Nodes))
+	for _, entry := range snap.Nodes {
+		if query != "" {
+			hit := strings.Contains(strings.ToLower(entry.Concept.Name), query)
+			if !hit {
+				for _, al := range entry.Aliases {
+					if strings.Contains(al, query) {
+						hit = true
+						break
+					}
+				}
+			}
+			if !hit {
+				continue
+			}
+		}
+		matched = append(matched, ConceptSummary{
+			KnowledgeConcept: entry.Concept,
+			QuestionCount:    int64(entry.DirectCount),
+		})
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].Name != matched[j].Name {
+			return matched[i].Name < matched[j].Name
+		}
+		return matched[i].ID < matched[j].ID
+	})
+	total := int64(len(matched))
+	start := min(len(matched), (page-1)*size)
+	end := min(len(matched), start+size)
+	return &ConceptCatalog{
+		Items:    matched[start:end],
+		Total:    total,
+		Page:     page,
+		PageSize: size,
+	}, nil
 }
 
 type ConceptDetail struct {
@@ -147,6 +176,7 @@ func (s *LearningService) ConceptDetail(id uint, userID, query string, page, siz
 type ConceptInput struct {
 	TagOnly             bool               `json:"tag_only"`
 	ParentIDs           models.IDSelection `json:"parent_ids"`
+	PrerequisiteIDs     models.IDSelection `json:"prerequisite_ids"`
 	Kind                *string            `json:"kind"`
 	CatalogVersion      *string            `json:"catalog_version"`
 	ActiveForPrediction *bool              `json:"active_for_prediction"`
@@ -265,13 +295,18 @@ func (s *LearningService) SaveConcept(id uint, input ConceptInput) (*models.Know
 				return err
 			}
 		}
+		if input.PrerequisiteIDs != nil {
+			if err := replacePrerequisites(tx, c.ID, input.PrerequisiteIDs, catalog); err != nil {
+				return err
+			}
+		}
 		if err := tx.Save(&c).Error; err != nil {
 			return err
 		}
 		return models.EnqueueKnowledgeProjection(tx)
 	})
 	if err == nil {
-		graphcache.Invalidate()
+		InvalidateAllSnapshots()
 	}
 	return &c, err
 }
@@ -459,6 +494,62 @@ func replaceParents(tx *gorm.DB, child uint, ids []uint, catalog []models.Knowle
 		return nil
 	}
 	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "from_concept_id"}, {Name: "to_concept_id"}, {Name: "edge_type"}}, DoUpdates: clause.AssignmentColumns([]string{"source", "confidence", "review_status", "updated_at"})}).Create(&add).Error
+}
+
+// replacePrerequisites 批量替换指向目标概念的 PREREQUISITE 先修依赖集合并做全局有向无环校验
+func replacePrerequisites(tx *gorm.DB, target uint, prereqIDs []uint, catalog []models.KnowledgeConcept) error {
+	valid := map[uint]bool{}
+	for _, c := range catalog {
+		valid[c.ID] = c.ReviewStatus == "approved"
+	}
+	want := map[uint]bool{}
+	for _, id := range prereqIDs {
+		if id == target || !valid[id] {
+			return ErrConceptInput
+		}
+		want[id] = true
+	}
+	var edges []models.KnowledgeConceptEdge
+	if err := tx.Where("edge_type = 'PREREQUISITE' AND review_status = 'approved' AND source = 'manual'").Find(&edges).Error; err != nil {
+		return err
+	}
+	var drop []uint
+	for i, e := range edges {
+		if e.ToConceptID != target || !valid[e.FromConceptID] {
+			continue
+		}
+		if !want[e.FromConceptID] {
+			drop = append(drop, e.ID)
+			edges[i].ReviewStatus = "rejected"
+		}
+		delete(want, e.FromConceptID)
+	}
+	var add []models.KnowledgeConceptEdge
+	for id := range want {
+		add = append(add, models.KnowledgeConceptEdge{
+			FromConceptID: id,
+			ToConceptID:   target,
+			EdgeType:      "PREREQUISITE",
+			Source:        "manual",
+			Confidence:    1,
+			ReviewStatus:  "approved",
+		})
+	}
+	if !models.Acyclic(append(edges, add...)) {
+		return fmt.Errorf("%w: 先修关系形成循环", ErrConceptInput)
+	}
+	if len(drop) > 0 {
+		if err := tx.Model(&models.KnowledgeConceptEdge{}).Where("id IN ?", drop).Update("review_status", "rejected").Error; err != nil {
+			return err
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "from_concept_id"}, {Name: "to_concept_id"}, {Name: "edge_type"}},
+		DoUpdates: clause.AssignmentColumns([]string{"source", "confidence", "review_status", "updated_at"}),
+	}).Create(&add).Error
 }
 
 // keepAsTag retires an isolated legacy node without editing the original problem

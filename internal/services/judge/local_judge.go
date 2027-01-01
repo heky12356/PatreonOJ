@@ -116,8 +116,9 @@ func (ljs *LocalJudgeService) DebugContext(ctx context.Context, code, language, 
 	}
 	defer cleanup()
 
+	// 在线自测场景将单次输出收敛在 1 MiB 以内，避免大输出拖垮页面展示
 	outputLimit := ljs.Config.MaxOutputSize
-	if outputLimit <= 0 {
+	if outputLimit <= 0 || outputLimit > 1024 {
 		outputLimit = 1024
 	}
 	execRes, err := ljs.runDockerCase(ctx, container, filename, language, input, time.Duration(timeMS)*time.Millisecond, memory, outputLimit)
@@ -299,7 +300,7 @@ func (ljs *LocalJudgeService) judgeBatchDocker(ctx context.Context, code string,
 	timeLimit := ljs.caseTimeLimit()
 	outputLimit := ljs.Config.MaxOutputSize
 	if outputLimit <= 0 {
-		outputLimit = 1024
+		outputLimit = config.GetImportConfig().MaxSingleCaseMB * 1024
 	}
 	results := make([]models.TestCaseResult, 0, len(inputs))
 	for _, input := range inputs {

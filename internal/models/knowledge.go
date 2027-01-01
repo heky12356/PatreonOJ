@@ -9,7 +9,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Key is immutable. Names and aliases may change without moving learning history.
+// KnowledgeConcept 表示知识地图中的标准概念节点；Key 一经创建保持稳定，修改名称或别名不会丢失学习历史
 type KnowledgeConcept struct {
 	Kind                string    `gorm:"size:16;not null;default:skill" json:"kind"`
 	CatalogVersion      string    `gorm:"size:128" json:"catalog_version"`
@@ -34,8 +34,7 @@ type KnowledgeConceptAlias struct {
 
 func (KnowledgeConceptAlias) TableName() string { return "knowledge_concept_alias" }
 
-// BROADER points from a specific concept to a broader concept; PART_OF from
-// part to whole; PREREQUISITE from prerequisite to dependent. Store one direction.
+// KnowledgeConceptEdge 存储概念间的有向语义关系：BROADER 由子概念指向父概念，PART_OF 由部分指向整体，PREREQUISITE 由先修概念指向后继概念
 type KnowledgeConceptEdge struct {
 	ID            uint      `gorm:"primaryKey" json:"id"`
 	FromConceptID uint      `gorm:"not null;uniqueIndex:idx_concept_edge;index" json:"from_concept_id"`
@@ -59,6 +58,7 @@ type QuestionConcept struct {
 	Source       string  `gorm:"size:16;not null" json:"source"`
 	Confidence   float64 `gorm:"not null" json:"confidence"`
 	ReviewStatus string  `gorm:"size:16;not null;default:pending" json:"review_status"`
+	Stage        int     `gorm:"not null;default:0" json:"stage"`
 }
 
 func (QuestionConcept) TableName() string { return "question_concept" }
@@ -70,6 +70,9 @@ type UserSkillState struct {
 	Attempts      int64     `gorm:"not null;default:0" json:"attempts"`
 	WrongAttempts int64     `gorm:"not null;default:0" json:"wrong_attempts"`
 	SolvedCount   int64     `gorm:"not null;default:0" json:"solved_count"`
+	SolvedEasy    int64     `gorm:"not null;default:0" json:"solved_easy"`
+	SolvedMedium  int64     `gorm:"not null;default:0" json:"solved_medium"`
+	SolvedHard    int64     `gorm:"not null;default:0" json:"solved_hard"`
 	RuntimeMs     int64     `gorm:"not null;default:0" json:"runtime_ms"`
 	LastAttemptAt time.Time `json:"last_attempt_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
@@ -77,8 +80,7 @@ type UserSkillState struct {
 
 func (UserSkillState) TableName() string { return "user_skill_state" }
 
-// Runtime is execution time, not time spent learning. Each finalized submission
-// is one immutable event; worker retries cannot create additional evidence.
+// LearningEvidence 记录单次终态判题证据；RuntimeMs 为代码运行耗时，以提交主键幂等去重防止工作协程重试重复记分
 type LearningEvidence struct {
 	SubmissionID string    `gorm:"size:128;primaryKey" json:"submission_id"`
 	UserID       string    `gorm:"size:64;not null;index" json:"user_id"`
@@ -136,7 +138,7 @@ func ResolveConcept(tx *gorm.DB, name string) (KnowledgeConcept, error) {
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&a).Error; err != nil {
 		return c, err
 	}
-	// A concurrent alias assignment must resolve to the same canonical concept.
+	// 并发创建别名时必须收敛到同一个标准概念节点
 	if err := tx.Where("name = ?", name).First(&alias).Error; err != nil {
 		return c, err
 	}
@@ -147,11 +149,15 @@ func ResolveConcept(tx *gorm.DB, name string) (KnowledgeConcept, error) {
 	return c, nil
 }
 
-// Hooks cover admin edits, imports and seed writers as well as the web service.
+// AfterSave 覆盖后台编辑、题包导入与种子写入，自动同步题目概念归类与四维知识坐标
 func (q *Question) AfterSave(tx *gorm.DB) error {
 	if err := SyncQuestionConcepts(tx, *q); err != nil {
 		return err
 	}
+	if err := SyncQuestionCoordinateOnSave(tx, *q); err != nil {
+		return err
+	}
+	BumpKnowledgeTopoEpoch()
 	return EnqueueKnowledgeProjection(tx)
 }
 func (q *Question) AfterDelete(tx *gorm.DB) error {
@@ -161,5 +167,16 @@ func (q *Question) AfterDelete(tx *gorm.DB) error {
 	if err := tx.Where("question_id = ?", q.Id).Delete(&QuestionConcept{}).Error; err != nil {
 		return err
 	}
+	sqlDB, _ := tx.DB()
+	if !IsMissingCoordTable(sqlDB) {
+		if err := tx.Where("question_id = ?", q.Id).Delete(&QuestionCoordinate{}).Error; err != nil {
+			if isMissingTableError(err) {
+				MarkMissingCoordTable(sqlDB)
+			} else {
+				return err
+			}
+		}
+	}
+	BumpKnowledgeTopoEpoch()
 	return EnqueueKnowledgeProjection(tx)
 }

@@ -45,8 +45,17 @@ func main() {
 	if err := models.InstallPracticeMap(models.DB); err != nil {
 		log.Fatalf("知识地图初始化失败: %v", err)
 	}
+	if err := models.InstallPrerequisiteSeeds(models.DB); err != nil {
+		log.Fatalf("知识先修依赖网络初始化失败: %v", err)
+	}
+	if err := models.InstallExtendedCatalogV2(models.DB); err != nil {
+		log.Fatalf("竞赛高频知识目录增量升级失败: %v", err)
+	}
 	if err := assessment.MigrateKnowledge(models.DB); err != nil {
 		log.Fatalf("知识与证据迁移失败: %v", err)
+	}
+	if err := models.EnsureInitialCoordinates(models.DB); err != nil {
+		log.Fatalf("题目四维知识坐标初始化失败: %v", err)
 	}
 	if sqlDB, err := models.DB.DB(); err == nil {
 		defer sqlDB.Close()

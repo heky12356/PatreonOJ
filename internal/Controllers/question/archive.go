@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"patreonoj/internal/Controllers/shared"
+	"patreonoj/internal/config"
 	"patreonoj/internal/models"
 	questionsvc "patreonoj/internal/services/question"
 	"patreonoj/internal/util"
@@ -42,7 +43,9 @@ func (con *QuestionController) ArchiveHandler(preview bool, store questionsvc.Ar
 				return
 			}
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, questionsvc.MaxArchiveSizeV2+(1<<20))
+		maxArchiveBytes := questionsvc.CurrentMaxArchiveSizeV2()
+		tooLargeMsg := fmt.Sprintf("ZIP 不能超过 %d MiB", questionsvc.CurrentMaxArchiveMBV2())
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxArchiveBytes+(1<<20))
 		file, header, err := c.Request.FormFile("file")
 		if c.Request.MultipartForm != nil {
 			defer c.Request.MultipartForm.RemoveAll()
@@ -50,15 +53,15 @@ func (con *QuestionController) ArchiveHandler(preview bool, store questionsvc.Ar
 		if err != nil {
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) {
-				shared.APIError(c, 413, "ZIP 不能超过 128 MiB")
+				shared.APIError(c, 413, tooLargeMsg)
 				return
 			}
 			shared.APIError(c, 400, "请上传一个 ZIP 题包")
 			return
 		}
 		defer file.Close()
-		if header.Size > questionsvc.MaxArchiveSizeV2 {
-			shared.APIError(c, 413, "ZIP 不能超过 128 MiB")
+		if header.Size > maxArchiveBytes {
+			shared.APIError(c, 413, tooLargeMsg)
 			return
 		}
 		if len(c.Request.MultipartForm.File) != 1 || len(c.Request.MultipartForm.File["file"]) != 1 {
@@ -104,7 +107,9 @@ func (con *QuestionController) PreviewImportHandler(jobSvc *questionsvc.ImportJo
 			shared.APIError(c, http.StatusServiceUnavailable, "异步导入服务暂不可用")
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, questionsvc.MaxArchiveSizeV2+(1<<20))
+		maxArchiveBytes := questionsvc.CurrentMaxArchiveSizeV2()
+		tooLargeMsg := fmt.Sprintf("ZIP 不能超过 %d MiB", questionsvc.CurrentMaxArchiveMBV2())
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxArchiveBytes+(1<<20))
 		file, header, err := c.Request.FormFile("file")
 		if c.Request.MultipartForm != nil {
 			defer c.Request.MultipartForm.RemoveAll()
@@ -112,7 +117,7 @@ func (con *QuestionController) PreviewImportHandler(jobSvc *questionsvc.ImportJo
 		if err != nil {
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) {
-				shared.APIError(c, http.StatusRequestEntityTooLarge, "ZIP 不能超过 128 MiB")
+				shared.APIError(c, http.StatusRequestEntityTooLarge, tooLargeMsg)
 				return
 			}
 			shared.APIError(c, http.StatusBadRequest, "请上传一个 ZIP 题包")
@@ -137,13 +142,13 @@ func (con *QuestionController) PreviewImportHandler(jobSvc *questionsvc.ImportJo
 			return
 		}
 		tmpPath := tmpFile.Name()
-		written, copyErr := io.Copy(tmpFile, io.LimitReader(file, questionsvc.MaxArchiveSizeV2+1))
+		written, copyErr := io.Copy(tmpFile, io.LimitReader(file, maxArchiveBytes+1))
 		closeErr := tmpFile.Close()
 		if copyErr != nil || closeErr != nil {
 			_ = os.Remove(tmpPath)
 			var limit *http.MaxBytesError
 			if errors.As(copyErr, &limit) {
-				shared.APIError(c, http.StatusRequestEntityTooLarge, "ZIP 不能超过 128 MiB")
+				shared.APIError(c, http.StatusRequestEntityTooLarge, tooLargeMsg)
 				return
 			}
 			shared.APIError(c, http.StatusBadRequest, "读取上传的 ZIP 题包失败")
@@ -154,9 +159,9 @@ func (con *QuestionController) PreviewImportHandler(jobSvc *questionsvc.ImportJo
 			shared.APIError(c, http.StatusBadRequest, "ZIP 题包为空")
 			return
 		}
-		if written > questionsvc.MaxArchiveSizeV2 {
+		if written > maxArchiveBytes {
 			_ = os.Remove(tmpPath)
-			shared.APIError(c, http.StatusRequestEntityTooLarge, "ZIP 不能超过 128 MiB")
+			shared.APIError(c, http.StatusRequestEntityTooLarge, tooLargeMsg)
 			return
 		}
 
@@ -190,6 +195,23 @@ func (con *QuestionController) PreviewImportHandler(jobSvc *questionsvc.ImportJo
 				"has_any_solution": result.HasAnySolution,
 				"duplicate_count":  result.DuplicateCount,
 				"problems":         result.Problems,
+			},
+		})
+	}
+}
+
+// ImportLimitsHandler 处理 GET /question/import/limits：返回当前后端生效的题包导入容量上限配置
+func (con *QuestionController) ImportLimitsHandler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		limits := config.GetImportConfig()
+		shared.APIOK(c, http.StatusOK, "ok", gin.H{
+			"data": gin.H{
+				"max_archive_mb":     limits.MaxArchiveMB,
+				"max_expanded_mb":    limits.MaxExpandedMB,
+				"max_problem_io_mb":  limits.MaxProblemIOMB,
+				"max_single_case_mb": limits.MaxSingleCaseMB,
+				"max_problems":       questionsvc.MaxProblemsV2,
 			},
 		})
 	}

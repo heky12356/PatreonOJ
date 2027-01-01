@@ -80,15 +80,17 @@ func (js *JudgeService) VerifySolutionContext(ctx context.Context, questionPK in
 		return nil, "", fmt.Errorf("unsupported language: %s", lang)
 	}
 	inputs, expected := make([]string, 0, len(testCases)), make([]string, 0, len(testCases))
-	totalBytes := 0
+	impCfg := config.GetImportConfig()
+	maxTotalBytes := impCfg.MaxProblemIOBytes()
+	var totalBytes int64
 	for _, tc := range testCases {
 		in, out, err := js.loadTestCaseIO(ctx, tc)
 		if err != nil {
 			return nil, "", err
 		}
-		totalBytes += len(in) + len(out)
-		if totalBytes > 64*1024*1024 {
-			return nil, "", errors.New("testcase input/output exceeds submission size limit")
+		totalBytes += int64(len(in)) + int64(len(out))
+		if totalBytes > maxTotalBytes {
+			return nil, "", fmt.Errorf("题目测试用例输入输出总大小超过 %d MiB 上限", impCfg.MaxProblemIOMB)
 		}
 		inputs = append(inputs, in)
 		expected = append(expected, normalizeOutput(out))
@@ -169,15 +171,17 @@ func (js *JudgeService) JudgeCodeContext(ctx context.Context, submission *models
 		return fmt.Errorf("unsupported language: %s", language)
 	}
 	inputs, expected := make([]string, 0, len(testCases)), make([]string, 0, len(testCases))
-	totalBytes := 0
+	impCfg := config.GetImportConfig()
+	maxTotalBytes := impCfg.MaxProblemIOBytes()
+	var totalBytes int64
 	for _, tc := range testCases {
 		in, out, err := js.loadTestCaseIO(ctx, tc)
 		if err != nil {
 			return err
 		}
-		totalBytes += len(in) + len(out)
-		if totalBytes > 64*1024*1024 {
-			return errors.New("testcase input/output exceeds submission size limit")
+		totalBytes += int64(len(in)) + int64(len(out))
+		if totalBytes > maxTotalBytes {
+			return fmt.Errorf("题目测试用例输入输出总大小超过 %d MiB 上限", impCfg.MaxProblemIOMB)
 		}
 		inputs = append(inputs, in)
 		expected = append(expected, normalizeOutput(out))
@@ -309,6 +313,11 @@ func (js *JudgeService) executeJudgement(ctx context.Context, code, language str
 		cfg := *js.LocalJudgeService.Config
 		cfg.MaxTime = timeLimit
 		cfg.MaxMemory = memoryLimit
+		// 确保正式判题与标程自检允许捕获至少单测试点上限大小的标准输出，防止大输出测试点被误判 OLE
+		minOutputKB := config.GetImportConfig().MaxSingleCaseMB * 1024
+		if cfg.MaxOutputSize < minOutputKB {
+			cfg.MaxOutputSize = minOutputKB
+		}
 		return NewLocalJudgeService(&cfg).JudgeBatchContext(ctx, code, inputs, language)
 	}
 	if js.GoJudgeClient == nil {
@@ -347,8 +356,10 @@ func (js *JudgeService) loadTestCaseIO(ctx context.Context, tc models.TestCase) 
 	if strings.TrimSpace(tc.InputKey) == "" || strings.TrimSpace(tc.OutputKey) == "" {
 		return "", "", errors.New("testcase key is empty")
 	}
-	if tc.InputSize > 16*1024*1024 || tc.OutputSize > 16*1024*1024 {
-		return "", "", errors.New("testcase file exceeds size limit")
+	impCfg := config.GetImportConfig()
+	maxFileBytes := impCfg.MaxSingleCaseBytes()
+	if tc.InputSize > maxFileBytes || tc.OutputSize > maxFileBytes {
+		return "", "", fmt.Errorf("单个测试点文件超过 %d MiB 上限", impCfg.MaxSingleCaseMB)
 	}
 	input, err := js.OSSClient.GetObjectBytes(ctx, js.OSSBucket, tc.InputKey)
 	if err != nil {

@@ -170,6 +170,7 @@ func TestController_AsyncImportAndAssetPermissionProxy(t *testing.T) {
 	r.POST("/question/", ctrl.Store)
 	r.POST("/question/:id", ctrl.Update)
 	r.POST("/question/import/preview", ctrl.PreviewImportHandler(jobSvc))
+	r.GET("/question/import/limits", ctrl.ImportLimitsHandler())
 	r.POST("/question/import/jobs", ctrl.StartImportJobHandler(jobSvc))
 	r.GET("/question/import/jobs/:id", ctrl.GetImportJobHandler(jobSvc))
 
@@ -383,6 +384,30 @@ func TestController_AsyncImportAndAssetPermissionProxy(t *testing.T) {
 	if listResp.Total != 2 || len(listResp.Result) != 2 || listResp.DuplicateCounts["V2IMG"] != 2 {
 		t.Fatalf("重号筛选响应异常: %+v", listResp)
 	}
+
+	// 7. 校验 GET /question/import/limits 返回当前生效容量上限
+	limitsReq := httptest.NewRequest(http.MethodGet, "/question/import/limits", nil)
+	limitsReq.Header.Set("X-Test-Role", "admin")
+	limW := httptest.NewRecorder()
+	r.ServeHTTP(limW, limitsReq)
+	if limW.Code != http.StatusOK {
+		t.Fatalf("获取导入容量上限接口失败: %d %s", limW.Code, limW.Body.String())
+	}
+	var limitsResp struct {
+		Data struct {
+			MaxArchiveMB    int `json:"max_archive_mb"`
+			MaxExpandedMB   int `json:"max_expanded_mb"`
+			MaxProblemIOMB  int `json:"max_problem_io_mb"`
+			MaxSingleCaseMB int `json:"max_single_case_mb"`
+			MaxProblems     int `json:"max_problems"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(limW.Body.Bytes(), &limitsResp); err != nil {
+		t.Fatal(err)
+	}
+	if limitsResp.Data.MaxArchiveMB != 256 || limitsResp.Data.MaxExpandedMB != 512 || limitsResp.Data.MaxProblemIOMB != 256 || limitsResp.Data.MaxSingleCaseMB != 64 || limitsResp.Data.MaxProblems != 100 {
+		t.Fatalf("导入容量上限响应不符合默认配置: %+v", limitsResp.Data)
+	}
 }
 
 // TestController_ExternalV2PackageArchive 用于可选外部题包联调验收：设置 OJ_PACKAGE_V2_ARCHIVE 时加载外部 v2 ZIP 包验证完整异步导入链路
@@ -420,6 +445,7 @@ func TestController_ExternalV2PackageArchive(t *testing.T) {
 	r.GET("/question/", ctrl.Index)
 	r.GET("/question/:id/assets/:name", ctrl.AssetHandler(store, "bucket"))
 	r.POST("/question/import/preview", ctrl.PreviewImportHandler(jobSvc))
+	r.GET("/question/import/limits", ctrl.ImportLimitsHandler())
 	r.POST("/question/import/jobs", ctrl.StartImportJobHandler(jobSvc))
 	r.GET("/question/import/jobs/:id", ctrl.GetImportJobHandler(jobSvc))
 

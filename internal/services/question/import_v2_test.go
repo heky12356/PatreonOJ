@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"patreonoj/internal/config"
 	"patreonoj/internal/models"
+	"patreonoj/internal/services/learning"
 
 	"github.com/minio/minio-go/v7"
 )
@@ -440,5 +442,235 @@ func TestQuestionService_PublishedUniqueAndDuplicateFilter(t *testing.T) {
 	}
 	if dupList.DuplicateCounts["DUP100"] != 2 {
 		t.Fatalf("duplicate_counts 统计异常: %+v", dupList.DuplicateCounts)
+	}
+}
+
+func TestReadPackageV2_DynamicImportLimitsAndMetaOnlyMemoryRelease(t *testing.T) {
+	previous := config.GlobalConfig
+	t.Cleanup(func() {
+		config.GlobalConfig = previous
+	})
+
+	// 构造单题测试点总大小约 1.2 MiB 的合法 v2 题包
+	largeInput := bytes.Repeat([]byte("a"), 700<<10)
+	largeOutput := bytes.Repeat([]byte("b"), 600<<10)
+	pngBytes := makeTestPNG(t, 8, 8)
+	rawZip := zipBytesFixture(t, map[string][]byte{
+		"P1/problem.json":   []byte(`{"format_version":2,"question_id":"BIG01","title":"大测试点容量测试","difficulty":"中等"}`),
+		"P1/statement.md":   []byte("题面 ![图](assets/fig.png)"),
+		"P1/assets/fig.png": pngBytes,
+		"P1/samples/01.in":  []byte("1\n"),
+		"P1/samples/01.out": []byte("1\n"),
+		"P1/tests/01.in":    largeInput,
+		"P1/tests/01.out":   largeOutput,
+	})
+
+	// 将配置下调为 1 MiB 时，应按动态配置拦截并在错误信息中提示 1 MiB
+	config.GlobalConfig = &config.Config{
+		Import: config.ImportConfig{
+			MaxArchiveMB:    256,
+			MaxExpandedMB:   512,
+			MaxProblemIOMB:  1,
+			MaxSingleCaseMB: 64,
+		},
+	}
+	_, err := readPackageArchive(bytes.NewReader(rawZip), int64(len(rawZip)))
+	if err == nil || !strings.Contains(err.Error(), "单题所有测试用例输入输出总大小不能超过 1 MiB") {
+		t.Fatalf("期望按动态配置 1 MiB 拦截超限单题，实际错误: %v", err)
+	}
+
+	// 恢复默认 256 MiB 配置后，全量解析与仅元数据预览均应通过，且仅元数据预览释放大字节载荷
+	config.GlobalConfig = nil
+	metaPkg, err := readPackageArchiveMetaOnly(bytes.NewReader(rawZip), int64(len(rawZip)))
+	if err != nil {
+		t.Fatalf("默认 256 MiB 配置下预览解析失败: %v", err)
+	}
+	if len(metaPkg.Problems) != 1 || metaPkg.Problems[0].summary.Hidden != 1 || metaPkg.Problems[0].summary.Assets != 1 {
+		t.Fatalf("预览摘要计数异常: %+v", metaPkg.Problems)
+	}
+	if len(metaPkg.Problems[0].cases) != 0 || len(metaPkg.Problems[0].assets) != 0 {
+		t.Fatalf("仅元数据预览模式应释放测试点与插图字节载荷以降低内存峰值")
+	}
+}
+
+// TestReadPackageV2_ExternalArchiveDir 用于可选外部题包目录全量校验：设置 OJ_PACKAGE_V2_DIR 时遍历校验目录下所有 ZIP 分包
+func TestReadPackageV2_ExternalArchiveDir(t *testing.T) {
+	dir := strings.TrimSpace(os.Getenv("OJ_PACKAGE_V2_DIR"))
+	if dir == "" {
+		t.Skip("未设置 OJ_PACKAGE_V2_DIR，跳过外部题包目录批量校验")
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "*.zip"))
+	if err != nil {
+		t.Fatalf("扫描目录失败: %v", err)
+	}
+	if len(matches) == 0 {
+		t.Fatalf("目录 %s 下未找到任何 .zip 题包", dir)
+	}
+	for _, zipPath := range matches {
+		name := filepath.Base(zipPath)
+		f, err := os.Open(zipPath)
+		if err != nil {
+			t.Fatalf("打开题包 %s 失败: %v", name, err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			f.Close()
+			t.Fatalf("读取题包 %s 大小失败: %v", name, err)
+		}
+		metaPkg, err := readPackageArchiveMetaOnly(f, info.Size())
+		if err != nil {
+			f.Close()
+			t.Fatalf("题包 %s 预览解析失败: %v", name, err)
+		}
+		fullPkg, err := readPackageArchive(f, info.Size())
+		f.Close()
+		if err != nil {
+			t.Fatalf("题包 %s 全量解析失败: %v", name, err)
+		}
+		if len(metaPkg.Problems) != len(fullPkg.Problems) {
+			t.Fatalf("题包 %s 预览与全量解析题数不一致: meta=%d full=%d", name, len(metaPkg.Problems), len(fullPkg.Problems))
+		}
+		var maxProblemIO, maxCaseFile, totalIO int64
+		maxProblemID := ""
+		totalCases := 0
+		for _, p := range fullPkg.Problems {
+			var pIO int64
+			for _, tc := range p.cases {
+				inLen := int64(len(tc.input))
+				outLen := int64(len(tc.output))
+				pIO += inLen + outLen
+				totalCases++
+				if inLen > maxCaseFile {
+					maxCaseFile = inLen
+				}
+				if outLen > maxCaseFile {
+					maxCaseFile = outLen
+				}
+			}
+			totalIO += pIO
+			if pIO > maxProblemIO {
+				maxProblemIO = pIO
+				maxProblemID = p.summary.QuestionID
+			}
+		}
+		t.Logf("通过校验 %s：格式=v%d，ZIP=%.2f MiB，题数=%d，总测试点=%d，测试数据总计=%.2f MiB，最大单题=%s(%.2f MiB)，最大单文件=%.2f MiB",
+			name,
+			fullPkg.FormatVersion,
+			float64(info.Size())/(1024*1024),
+			len(fullPkg.Problems),
+			totalCases,
+			float64(totalIO)/(1024*1024),
+			maxProblemID,
+			float64(maxProblemIO)/(1024*1024),
+			float64(maxCaseFile)/(1024*1024),
+		)
+	}
+}
+
+func TestImportJobAutoConceptsSetsManualFalseAndRebuildsCoordinates(t *testing.T) {
+	db := newQuestionServiceTestDB(t)
+	if err := db.AutoMigrate(&models.QuestionImportJob{}, &models.QuestionCoordinate{}, &models.QuestionRelationEdge{}); err != nil {
+		t.Fatalf("迁移异步导入与四维坐标表失败: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	models.ClearMissingCoordTable(sqlDB)
+	if err := models.InstallPracticeMap(db); err != nil {
+		t.Fatalf("安装基础知识目录失败: %v", err)
+	}
+	if err := models.InstallPrerequisiteSeeds(db); err != nil {
+		t.Fatalf("安装先修依赖种子失败: %v", err)
+	}
+	if err := models.InstallExtendedCatalogV2(db); err != nil {
+		t.Fatalf("安装蓝桥杯扩展目录 v2 失败: %v", err)
+	}
+
+	store := newMemoryArchiveStore()
+	jobSvc := NewImportJobService(db, store, "test-bucket", &mockSolutionVerifier{})
+	jobSvc.SetStagingDir(t.TempDir())
+	defer func() { _ = jobSvc.Shutdown(context.Background()) }()
+
+	rawZip := zipBytesFixture(t, map[string][]byte{
+		"package.json": []byte(`{"format_version": 2, "pack_id": "lq-auto-test", "default_tags": ["蓝桥杯", "C++B组"]}`),
+		"LQ1878/problem.json": []byte(`{
+			"format_version": 2,
+			"question_id": "LQ1878",
+			"title": "青蛙跳杯子",
+			"difficulty": "中等",
+			"time_limit": 2000,
+			"memory_limit": 256,
+			"auto_concepts": true,
+			"tags": ["BFS 状态搜索"],
+			"verify_solution": "solutions/ac.cpp"
+		}`),
+		"LQ1878/statement.md":   []byte("给定初始杯子状态与目标状态，求最少跳跃次数。"),
+		"LQ1878/samples/01.in":  []byte("*WWBB\nWWBB*\n"),
+		"LQ1878/samples/01.out": []byte("2\n"),
+		"LQ1878/tests/01.in":    []byte("*W B\nW B*\n"),
+		"LQ1878/tests/01.out":   []byte("1\n"),
+		"LQ1878/solutions/ac.cpp": []byte(`
+#include <bits/stdc++.h>
+using namespace std;
+int main() {
+    queue<string> q;
+    unordered_map<string, int> dist;
+    string s = "init";
+    q.push(s);
+    dist[s] = 0;
+    while (!q.empty()) {
+        string cur = q.front();
+        q.pop();
+    }
+    return 0;
+}
+`),
+	})
+
+	archivePath := filepath.Join(t.TempDir(), "lq-auto-test.zip")
+	if err := os.WriteFile(archivePath, rawZip, 0o600); err != nil {
+		t.Fatalf("写入临时题包失败: %v", err)
+	}
+
+	preview, err := jobSvc.CreatePreview(context.Background(), "admin-1", "lq-auto-test.zip", archivePath, int64(len(rawZip)))
+	if err != nil {
+		t.Fatalf("创建导入预览失败: %v", err)
+	}
+	if _, err := jobSvc.StartJob(context.Background(), "admin-1", StartImportJobInput{
+		PreviewToken:    preview.PreviewToken,
+		TargetStatus:    "published",
+		DuplicatePolicy: "draft",
+		VerifySolution:  false,
+	}); err != nil {
+		t.Fatalf("启动异步导入任务失败: %v", err)
+	}
+
+	detail := waitForImportJobDone(t, jobSvc, preview.PreviewToken)
+	if detail.Job.State != "completed" || detail.Job.PublishedCount != 1 {
+		t.Fatalf("异步导入任务未正常完成: %+v", detail.Job)
+	}
+
+	// 核实落库题目 manual_concepts 确实为 false（彻底消除 GORM 零值更新跳过隐患）
+	var q models.Question
+	if err := db.Where("question_id = ?", "LQ1878").First(&q).Error; err != nil {
+		t.Fatalf("查询导入题目失败: %v", err)
+	}
+	if q.ManualConcepts {
+		t.Fatalf("auto_concepts=true 的题目导入后 manual_concepts 必须为 false，实际为 true")
+	}
+
+	// 调用全库四维坐标重算并验证自动识别标程与短语标签成功入图
+	learnSvc := learning.NewLearningService(db)
+	summary, err := learnSvc.RebuildCoordinates()
+	if err != nil {
+		t.Fatalf("重算四维坐标失败: %v", err)
+	}
+	if summary.ReviewNeededQuestions != 0 || summary.AutoLinkedQuestions < 1 {
+		t.Fatalf("期望导入题目自动提取标程与短语特征入图，实际 summary=%+v", summary)
+	}
+	inbox, err := learnSvc.CoordinateInbox(1, 10, "all", "LQ1878")
+	if err != nil || len(inbox.Items) != 1 {
+		t.Fatalf("收件箱查询导入题目失败: %+v %v", inbox, err)
+	}
+	if inbox.Items[0].ReviewNeeded || inbox.Items[0].IsManual || len(inbox.Items[0].Concepts) == 0 {
+		t.Fatalf("导入题目应处于已自动入图状态（review_needed=false, is_manual=false 且含概念）: %+v", inbox.Items[0])
 	}
 }

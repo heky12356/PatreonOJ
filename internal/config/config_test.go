@@ -37,6 +37,11 @@ func TestConfigDefaultsAndEnvironmentOverrides(t *testing.T) {
 	if GlobalConfig.Avatar.CachePrefix != "avatar_cache/" {
 		t.Fatalf("期望 avatar.cache_prefix 默认值为 avatar_cache/，实际为 %q", GlobalConfig.Avatar.CachePrefix)
 	}
+	// 验证未配置 import 节点时默认回退到放大后的容量上限（256/512/256/64 MiB）
+	imp := GlobalConfig.Import
+	if imp.MaxArchiveMB != 256 || imp.MaxExpandedMB != 512 || imp.MaxProblemIOMB != 256 || imp.MaxSingleCaseMB != 64 {
+		t.Fatalf("import 默认容量上限不符合预期: %+v", imp)
+	}
 	g := GlobalConfig.Avatar.Gravatar
 	if g.BaseURL != "https://gravatar.com/avatar" ||
 		g.ProxyURL != "" ||
@@ -301,6 +306,66 @@ server:
 		}
 		if err := UpdateGravatarHashAlgorithmInFile(path, "sha1"); err == nil {
 			t.Fatal("期望非法算法被拒绝，但实际返回 nil")
+		}
+	})
+}
+
+func TestImportConfigOverridesFallbackAndValidation(t *testing.T) {
+	previous := GlobalConfig
+	previousPath := configFilePath
+	t.Cleanup(func() {
+		configFileMu.Lock()
+		GlobalConfig = previous
+		configFilePath = previousPath
+		configFileMu.Unlock()
+	})
+
+	// 全局配置为空时自动回退默认值
+	configFileMu.Lock()
+	GlobalConfig = nil
+	configFileMu.Unlock()
+	fallback := GetImportConfig()
+	if fallback.MaxArchiveMB != 256 || fallback.MaxExpandedMB != 512 || fallback.MaxProblemIOMB != 256 || fallback.MaxSingleCaseMB != 64 {
+		t.Fatalf("全局配置为空时的默认回退值异常: %+v", fallback)
+	}
+
+	// 支持通过配置文件与环境变量自定义容量上限
+	t.Run("配置文件与环境变量覆盖", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		raw := `database:
+  type: sqlite
+server:
+  mode: test
+import:
+  max_archive_mb: 320
+  max_expanded_mb: 640
+  max_problem_io_mb: 300
+  max_single_case_mb: 96
+`
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATREONOJ_IMPORT_MAX_PROBLEM_IO_MB", "384")
+		if err := InitConfig(path); err != nil {
+			t.Fatalf("加载自定义 import 配置失败: %v", err)
+		}
+		got := GetImportConfig()
+		if got.MaxArchiveMB != 320 || got.MaxExpandedMB != 640 || got.MaxProblemIOMB != 384 || got.MaxSingleCaseMB != 96 {
+			t.Fatalf("自定义 import 配置或环境变量覆盖未生效: %+v", got)
+		}
+		if got.MaxProblemIOBytes() != 384<<20 || got.MaxSingleCaseBytes() != 96<<20 {
+			t.Fatalf("字节换算不符合预期: io=%d single=%d", got.MaxProblemIOBytes(), got.MaxSingleCaseBytes())
+		}
+	})
+
+	// 校验负数配置应被拒绝
+	t.Run("拒绝负数容量上限", func(t *testing.T) {
+		badPath := filepath.Join(t.TempDir(), "bad.yaml")
+		if err := os.WriteFile(badPath, []byte("database:\n  type: sqlite\nserver:\n  mode: test\nimport:\n  max_problem_io_mb: -1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := InitConfig(badPath); err == nil {
+			t.Fatal("期望负数 import.max_problem_io_mb 被校验拒绝")
 		}
 	})
 }

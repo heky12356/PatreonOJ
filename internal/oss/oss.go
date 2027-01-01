@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"patreonoj/internal/config"
+
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -96,13 +98,14 @@ func (o *OSS) GetObjectBytes(ctx context.Context, bucket, key string) ([]byte, e
 	}
 	defer obj.Close()
 
-	const maxTestFileSize = 16 << 20
+	impCfg := config.GetImportConfig()
+	maxTestFileSize := impCfg.MaxSingleCaseBytes()
 	b, err := io.ReadAll(io.LimitReader(obj, maxTestFileSize+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > maxTestFileSize {
-		return nil, errors.New("testcase object exceeds 16 MiB")
+	if int64(len(b)) > maxTestFileSize {
+		return nil, fmt.Errorf("测试用例对象超过 %d MiB 限制", impCfg.MaxSingleCaseMB)
 	}
 	return b, nil
 }
