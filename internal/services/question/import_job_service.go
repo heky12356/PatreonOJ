@@ -173,6 +173,7 @@ type ImportJobService struct {
 	stopped    bool
 	activeMu   sync.Mutex
 	activeJobs map[string]*activeJobControl
+	uploads    uploadRegistry
 }
 
 // NewImportJobService 创建异步题包导入服务并启动后台单协程消费队列
@@ -189,7 +190,9 @@ func NewImportJobService(db *gorm.DB, store ArchiveStore, bucket string, verifie
 		queue:      make(chan string, importJobQueueCapacity),
 		activeJobs: make(map[string]*activeJobControl),
 	}
-	svc.wg.Add(1)
+	svc.uploads.items = make(map[string]*archiveUpload)
+	svc.wg.Add(2)
+	go svc.expireUploads()
 	go svc.workerLoop()
 	return svc
 }

@@ -161,10 +161,11 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 		questionRouter.GET("/:id", questionCtrl.Show)
 	}
 
-	questionAuthRouter := r.Group("/question").Use(middleware.RequirePermission("admin"))
+	questionAuthRouter := r.Group("/question", middleware.RequirePermission("admin"))
 	{
 		questionAuthRouter.GET("/:id/concepts", questionCtrl.Selection)
 		questionAuthRouter.PUT("/:id/reference", learningCtrl.Reference)
+		questionCtrl.RegisterUploadRoutes(questionAuthRouter, importJobSvc)
 		questionAuthRouter.GET("/import/limits", questionCtrl.ImportLimitsHandler())
 		questionAuthRouter.POST("/import/preview", questionCtrl.PreviewImportHandler(importJobSvc))
 		questionAuthRouter.POST("/import/jobs", questionCtrl.StartImportJobHandler(importJobSvc))

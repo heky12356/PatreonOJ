@@ -1,8 +1,19 @@
 # Replace oj.example.com and the frontend root before use.
 oj.example.com {
 	encode zstd gzip
-	request_body {
-		max_size 135MB
+	@packageUpload {
+		method POST
+		path /api/question/import /api/question/import/preview
+	}
+	@otherRequests not {
+		method POST
+		path /api/question/import /api/question/import/preview
+	}
+	request_body @packageUpload {
+		max_size 257MiB
+	}
+	request_body @otherRequests {
+		max_size 34MB
 	}
 	handle_path /api/* {
 		reverse_proxy 127.0.0.1:8080

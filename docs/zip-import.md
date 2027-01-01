@@ -122,7 +122,19 @@ problem-pack-v2.zip
 
 ## 三、异步预览、导入任务与标程沙箱自检流程
 
-所有导入接口均需管理员权限：
+所有导入接口均需管理员权限。下列路径通过 Web 代理访问时加上 `/api` 前缀。
+
+后台对不超过 4 MiB 的文件直接使用步骤 1。大文件按以下流程分片，完成后直接进入步骤 2：
+
+| 方法与路径 | 参数与结果 |
+| --- | --- |
+| `POST /question/import/uploads` | JSON：`filename`、`size`（字节）、可选 `upload_id`（UUID，重试创建时复用）。返回上传编号、`chunk_size`、`next_index`、`uploaded_bytes` 和 `size`。 |
+| `PUT /question/import/uploads/:id/parts/:index` | 从 0 顺序上传原始字节，每片 4 MiB，末片按剩余大小。请求头 `X-Chunk-SHA256` 填该片 SHA-256 小写十六进制摘要。相同分片重传不重复计数。 |
+| `GET /question/import/uploads/:id` | 查询同一管理员的进度，按 `next_index` 续传。 |
+| `POST /question/import/uploads/:id/complete` | 检查长度，执行步骤 1 的 ZIP 校验并返回相同的预览结构。重试可取回尚未使用的预览令牌。 |
+| `DELETE /question/import/uploads/:id` | 取消上传并删除暂存文件，不能取消已经启动的导入任务。 |
+
+页面对临时网络故障最多自动重试 3 次，之后可在当前页面手动继续。每名管理员最多同时保留两个未完成的上传，30 分钟无操作后过期，后台每分钟清理。上传进度仅保存在当前 API 进程，刷新页面或服务重建后需重新选文件。分片不改变 v1、v2 各自的格式和容量限制。
 
 1. **上传预览与暂存：`POST /question/import/preview`**
    - 使用 `multipart/form-data`，字段名 `file`（默认上限 256 MiB，可通过 `import.max_archive_mb` 调整；管理员可通过 `GET /question/import/limits` 查询当前生效上限）。

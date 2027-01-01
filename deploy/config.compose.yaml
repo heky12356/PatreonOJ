@@ -1,3 +1,5 @@
+import:
+  max_archive_mb: 256
 database:
   type: mysql
   mysql:
