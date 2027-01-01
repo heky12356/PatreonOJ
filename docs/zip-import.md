@@ -124,13 +124,13 @@ problem-pack-v2.zip
 
 所有导入接口均需管理员权限。下列路径通过 Web 代理访问时加上 `/api` 前缀。
 
-后台对不超过 4 MiB 的文件直接使用步骤 1。大文件按以下流程分片，完成后直接进入步骤 2：
+后台对不超过 16 MiB 的文件直接使用步骤 1。大文件按以下流程并发上传，完成后直接进入步骤 2。导入页的“上传并发数”默认 4 路，可选 1～8 路，保存在当前浏览器。可在选择题包前或中断后继续上传前调整。进度条包含发送中的数据，确认片数只计算服务端已校验的分片。
 
 | 方法与路径 | 参数与结果 |
 | --- | --- |
-| `POST /question/import/uploads` | JSON：`filename`、`size`（字节）、可选 `upload_id`（UUID，重试创建时复用）。返回上传编号、`chunk_size`、`next_index`、`uploaded_bytes` 和 `size`。 |
-| `PUT /question/import/uploads/:id/parts/:index` | 从 0 顺序上传原始字节，每片 4 MiB，末片按剩余大小。请求头 `X-Chunk-SHA256` 填该片 SHA-256 小写十六进制摘要。相同分片重传不重复计数。 |
-| `GET /question/import/uploads/:id` | 查询同一管理员的进度，按 `next_index` 续传。 |
+| `POST /question/import/uploads` | JSON：`filename`、`size`（字节）、可选 `upload_id`（UUID，重试创建时复用）。返回上传编号、`chunk_size`、`received_parts`、`next_index`、`uploaded_bytes` 和 `size`。 |
+| `PUT /question/import/uploads/:id/parts/:index` | 从 0 编号，可乱序上传原始字节，每片 8 MiB，末片按剩余大小。请求头 `X-Chunk-SHA256` 填该片 SHA-256 小写十六进制摘要。相同分片重传不重复计数；同编号内容不一致返回 409。 |
+| `GET /question/import/uploads/:id` | 查询同一管理员的进度。跳过 `received_parts` 中的所有编号，仅补传缺片。`next_index` 表示最小缺失编号，全部成功时等于总片数。 |
 | `POST /question/import/uploads/:id/complete` | 检查长度，执行步骤 1 的 ZIP 校验并返回相同的预览结构。重试可取回尚未使用的预览令牌。 |
 | `DELETE /question/import/uploads/:id` | 取消上传并删除暂存文件，不能取消已经启动的导入任务。 |
 

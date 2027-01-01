@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"patreonoj/internal/Controllers/shared"
 	questionsvc "patreonoj/internal/services/question"
@@ -21,7 +22,17 @@ func uploadResponse(c *gin.Context, data any, err error) {
 	}
 }
 
+// 多个分片共享上行带宽，只为管理员上传放宽默认的 30 秒读写截止时间。
+func extendUploadDeadline(c *gin.Context) {
+	rc := http.NewResponseController(c.Writer)
+	deadline := time.Now().Add(10 * time.Minute)
+	_ = rc.SetReadDeadline(deadline)
+	_ = rc.SetWriteDeadline(deadline.Add(30 * time.Second))
+}
+
 func (con *QuestionController) RegisterUploadRoutes(admin *gin.RouterGroup, svc *questionsvc.ImportJobService) {
+	// 每个请求最多暂存 8 MiB，限制单实例同时读取的分片数量。
+	slots := make(chan struct{}, 16)
 	group := admin.Group("/import/uploads", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		if extractAdminUUID(c) == "" {
@@ -57,6 +68,14 @@ func (con *QuestionController) RegisterUploadRoutes(admin *gin.RouterGroup, svc 
 			uploadResponse(c, nil, questionsvc.ErrUploadTooLarge)
 			return
 		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			shared.APIError(c, http.StatusTooManyRequests, "当前上传繁忙，请稍后重试")
+			return
+		}
+		extendUploadDeadline(c)
 		data, err := svc.WriteUploadPart(extractAdminUUID(c), c.Param("id"), index, c.GetHeader("X-Chunk-SHA256"), c.Request.Body)
 		uploadResponse(c, data, err)
 	})

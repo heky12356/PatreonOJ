@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const UploadPartSize int64 = 4 << 20
+const UploadPartSize int64 = 8 << 20
 
 var ErrUploadTooLarge = errors.New("题包或分片超过上传限制")
 
@@ -26,6 +26,7 @@ type UploadProgress struct {
 	ChunkSize int64  `json:"chunk_size"`
 	Uploaded  int64  `json:"uploaded_bytes"`
 	Next      int    `json:"next_index"`
+	Received  []int  `json:"received_parts"`
 }
 
 type uploadRegistry struct {
@@ -37,7 +38,7 @@ type archiveUpload struct {
 	mu                sync.Mutex
 	owner, name, path string
 	progress          UploadProgress
-	hashes            []string
+	hashes            map[int]string
 	expires           time.Time
 	token             string // 生成预览后，文件由预览任务接管
 }
@@ -143,8 +144,8 @@ func (s *ImportJobService) CreateUpload(owner, id, name string, size int64) (Upl
 		_ = os.Remove(f.Name())
 		return empty, err
 	}
-	p := UploadProgress{ID: id, Size: size, ChunkSize: UploadPartSize}
-	r.items[id] = &archiveUpload{owner: owner, name: name, path: f.Name(), progress: p, expires: time.Now().Add(importPreviewTTL)}
+	p := UploadProgress{ID: id, Size: size, ChunkSize: UploadPartSize, Received: []int{}}
+	r.items[id] = &archiveUpload{owner: owner, name: name, path: f.Name(), progress: p, hashes: make(map[int]string), expires: time.Now().Add(importPreviewTTL)}
 	return p, nil
 }
 
@@ -181,24 +182,28 @@ func (s *ImportJobService) UploadStatus(owner, id string) (UploadProgress, error
 
 func (s *ImportJobService) WriteUploadPart(owner, id string, index int, digest string, body io.Reader) (UploadProgress, error) {
 	var empty UploadProgress
-	p, err := s.UploadStatus(owner, id)
+	task, err := s.lockUpload(owner, id)
 	if err != nil {
 		return empty, err
 	}
-	if index < 0 || index > p.Next || int64(index)*UploadPartSize >= p.Size {
-		return empty, &ArchiveError{Message: "请按顺序上传分片", Conflict: true}
+	size := task.progress.Size
+	task.mu.Unlock()
+	if index < 0 || int64(index) > (size-1)/UploadPartSize {
+		return empty, &ArchiveError{Message: "分片序号超出范围"}
 	}
 	offset := int64(index) * UploadPartSize
-	length := min(UploadPartSize, p.Size-offset)
+	length := min(UploadPartSize, size-offset)
 	// 网络读取期间不持锁，取消操作无需等待慢连接。
-	data, err := io.ReadAll(io.LimitReader(body, length+1))
-	if err != nil {
+	data := make([]byte, length+1)
+	n, err := io.ReadFull(body, data)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		return empty, err
 	}
-	if int64(len(data)) > length {
+	if int64(n) > length {
 		return empty, ErrUploadTooLarge
 	}
-	if int64(len(data)) != length || digest != fmt.Sprintf("%x", sha256.Sum256(data)) {
+	data = data[:n]
+	if int64(n) != length || digest != fmt.Sprintf("%x", sha256.Sum256(data)) {
 		return empty, &ArchiveError{Message: "分片长度或 SHA-256 校验失败"}
 	}
 	u, err := s.lockUpload(owner, id)
@@ -206,11 +211,14 @@ func (s *ImportJobService) WriteUploadPart(owner, id string, index int, digest s
 		return empty, err
 	}
 	defer u.mu.Unlock()
-	if index < len(u.hashes) && u.hashes[index] == digest {
-		return u.progress, nil
-	}
-	if index != len(u.hashes) || u.progress != p || u.token != "" {
+	if u != task || u.token != "" {
 		return empty, ErrImportJobInvalidState
+	}
+	if previous, ok := u.hashes[index]; ok {
+		if previous != digest {
+			return empty, &ArchiveError{Message: "分片内容与已接收的数据不一致", Conflict: true}
+		}
+		return u.progress, nil
 	}
 	f, err := os.OpenFile(u.path, os.O_WRONLY, 0)
 	if err != nil {
@@ -220,8 +228,12 @@ func (s *ImportJobService) WriteUploadPart(owner, id string, index int, digest s
 	if err = errors.Join(writeErr, f.Close()); err != nil {
 		return empty, err
 	}
-	u.hashes = append(u.hashes, digest)
-	u.progress.Next++
+	u.hashes[index] = digest
+	// 已返回的切片可能仍在序列化，仅追加新编号，不原地排序或覆盖。
+	u.progress.Received = append(u.progress.Received, index)
+	for u.hashes[u.progress.Next] != "" {
+		u.progress.Next++
+	}
 	u.progress.Uploaded += length
 	return u.progress, nil
 }
@@ -232,7 +244,7 @@ func (s *ImportJobService) CompleteUpload(owner, id string) (*PreviewImportResul
 		return nil, err
 	}
 	defer u.mu.Unlock()
-	if u.progress.Uploaded != u.progress.Size {
+	if u.progress.Uploaded != u.progress.Size || u.progress.Next != len(u.hashes) {
 		return nil, &ArchiveError{Message: "仍有分片未上传", Conflict: true}
 	}
 	// 响应丢失时允许重取同一个预览，不能创建第二个导入任务。

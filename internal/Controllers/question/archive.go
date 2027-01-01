@@ -102,6 +102,7 @@ func (con *QuestionController) ArchiveHandler(preview bool, store questionsvc.Ar
 // PreviewImportHandler 处理 POST /question/import/preview：流式暂存大题包、校验元数据与重号分布并返回 preview_token
 func (con *QuestionController) PreviewImportHandler(jobSvc *questionsvc.ImportJobService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		extendUploadDeadline(c)
 		c.Header("Cache-Control", "no-store")
 		if jobSvc == nil {
 			shared.APIError(c, http.StatusServiceUnavailable, "异步导入服务暂不可用")
