@@ -127,14 +127,17 @@ type ConceptQuestion struct {
 
 func (s *LearningService) ConceptDetail(id uint, userID, query string, page, size int) (*ConceptDetail, error) {
 	out := &ConceptDetail{Aliases: []string{}, Nodes: []models.KnowledgeConcept{}, Edges: []models.KnowledgeConceptEdge{}, Questions: []ConceptQuestion{}, Page: max(1, page), PageSize: min(120, max(1, size))}
-	if err := s.db.Where("review_status = ?", "approved").First(&out.Concept, id).Error; err != nil {
+	visible := s.db.Model(&models.KnowledgeConcept{}).Select("id").Where("review_status = ? AND hidden_on_map = ?", "approved", false)
+	if err := s.db.Where("review_status = ? AND hidden_on_map = ?", "approved", false).First(&out.Concept, id).Error; err != nil {
 		return nil, err
 	}
 	if err := s.db.Model(&models.KnowledgeConceptAlias{}).Where("concept_id = ?", id).Order("name").Pluck("name", &out.Aliases).Error; err != nil {
 		return nil, err
 	}
 	var edges []models.KnowledgeConceptEdge
-	if err := s.db.Where("review_status = ?", "approved").Where("from_concept_id = ? OR to_concept_id = ?", id, id).Order("id ASC").Limit(121).Find(&edges).Error; err != nil {
+	if err := s.db.Where("review_status = ?", "approved").
+		Where("(from_concept_id = ? AND to_concept_id IN (?)) OR (to_concept_id = ? AND from_concept_id IN (?))", id, visible, id, visible).
+		Order("id ASC").Limit(121).Find(&edges).Error; err != nil {
 		return nil, err
 	}
 	if len(edges) > 120 {
@@ -174,7 +177,6 @@ func (s *LearningService) ConceptDetail(id uint, userID, query string, page, siz
 }
 
 type ConceptInput struct {
-	TagOnly             bool               `json:"tag_only"`
 	ParentIDs           models.IDSelection `json:"parent_ids"`
 	PrerequisiteIDs     models.IDSelection `json:"prerequisite_ids"`
 	Kind                *string            `json:"kind"`
@@ -197,18 +199,6 @@ func (s *LearningService) SaveConcept(id uint, input ConceptInput) (*models.Know
 		var catalog []models.KnowledgeConcept
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id ASC").Find(&catalog).Error; err != nil {
 			return err
-		}
-		if input.TagOnly {
-			if id == 0 {
-				return ErrConceptInput
-			}
-			if err := tx.Where("review_status = 'approved'").First(&c, id).Error; err != nil {
-				return err
-			}
-			if c.Name != input.Name {
-				return fmt.Errorf("%w: 分类名称已变更，请刷新后重试", ErrConceptInput)
-			}
-			return keepAsTag(tx, &c)
 		}
 		if id == 0 {
 			var n int64
@@ -452,16 +442,24 @@ func (s *LearningService) conceptPathCandidates(currentQuestionID string, forwar
 }
 
 func replaceParents(tx *gorm.DB, child uint, ids []uint, catalog []models.KnowledgeConcept) error {
+	return updateParents(tx, []uint{child}, ids, catalog, true)
+}
+
+// Apply all changes to the same edge set before checking the resulting hierarchy.
+func updateParents(tx *gorm.DB, children, ids []uint, catalog []models.KnowledgeConcept, replace bool) error {
 	valid := map[uint]bool{}
 	for _, c := range catalog {
 		valid[c.ID] = c.ReviewStatus == "approved"
 	}
-	want := map[uint]bool{}
-	for _, id := range ids {
-		if id == child || !valid[id] {
-			return ErrConceptInput
+	want := make(map[uint]map[uint]bool, len(children))
+	for _, child := range children {
+		want[child] = make(map[uint]bool, len(ids))
+		for _, id := range ids {
+			if id == child || !valid[id] {
+				return fmt.Errorf("%w: 上级分类无效或指向节点自身", ErrConceptInput)
+			}
+			want[child][id] = true
 		}
-		want[id] = true
 	}
 	var edges []models.KnowledgeConceptEdge
 	if err := tx.Where("edge_type='BROADER' AND review_status='approved' AND source='manual'").Find(&edges).Error; err != nil {
@@ -469,18 +467,21 @@ func replaceParents(tx *gorm.DB, child uint, ids []uint, catalog []models.Knowle
 	}
 	var drop []uint
 	for i, e := range edges {
-		if e.FromConceptID != child || !valid[e.ToConceptID] {
+		parents, selected := want[e.FromConceptID]
+		if !selected || !valid[e.ToConceptID] {
 			continue
 		}
-		if !want[e.ToConceptID] {
+		if replace && !parents[e.ToConceptID] {
 			drop = append(drop, e.ID)
 			edges[i].ReviewStatus = "rejected"
 		}
-		delete(want, e.ToConceptID)
+		delete(parents, e.ToConceptID)
 	}
 	var add []models.KnowledgeConceptEdge
-	for id := range want {
-		add = append(add, models.KnowledgeConceptEdge{FromConceptID: child, ToConceptID: id, EdgeType: "BROADER", Source: "manual", Confidence: 1, ReviewStatus: "approved"})
+	for _, child := range children {
+		for id := range want[child] {
+			add = append(add, models.KnowledgeConceptEdge{FromConceptID: child, ToConceptID: id, EdgeType: "BROADER", Source: "manual", Confidence: 1, ReviewStatus: "approved"})
+		}
 	}
 	if !models.Acyclic(append(edges, add...)) {
 		return fmt.Errorf("%w: 上级关系形成循环", ErrConceptInput)
@@ -493,7 +494,7 @@ func replaceParents(tx *gorm.DB, child uint, ids []uint, catalog []models.Knowle
 	if len(add) == 0 {
 		return nil
 	}
-	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "from_concept_id"}, {Name: "to_concept_id"}, {Name: "edge_type"}}, DoUpdates: clause.AssignmentColumns([]string{"source", "confidence", "review_status", "updated_at"})}).Create(&add).Error
+	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "from_concept_id"}, {Name: "to_concept_id"}, {Name: "edge_type"}}, DoUpdates: clause.AssignmentColumns([]string{"source", "confidence", "review_status", "updated_at"})}).CreateInBatches(&add, 100).Error
 }
 
 // replacePrerequisites 批量替换指向目标概念的 PREREQUISITE 先修依赖集合并做全局有向无环校验
@@ -550,39 +551,4 @@ func replacePrerequisites(tx *gorm.DB, target uint, prereqIDs []uint, catalog []
 		Columns:   []clause.Column{{Name: "from_concept_id"}, {Name: "to_concept_id"}, {Name: "edge_type"}},
 		DoUpdates: clause.AssignmentColumns([]string{"source", "confidence", "review_status", "updated_at"}),
 	}).Create(&add).Error
-}
-
-// keepAsTag retires an isolated legacy node without editing the original problem
-// labels, aliases, learning history, or explicitly assigned classifications.
-func keepAsTag(tx *gorm.DB, c *models.KnowledgeConcept) error {
-	if c.Kind != "skill" || c.ActiveForPrediction || c.CatalogVersion != "" {
-		return fmt.Errorf("%w: 只能将独立知识点转为普通标签", ErrConceptInput)
-	}
-	var count int64
-	if err := tx.Model(&models.KnowledgeConceptEdge{}).
-		Where("review_status <> 'rejected' AND (from_concept_id = ? OR to_concept_id = ?)", c.ID, c.ID).
-		Count(&count).Error; err != nil {
-		return err
-	}
-	if count != 0 {
-		return fmt.Errorf("%w: 请先解除该知识点的目录或知识关系", ErrConceptInput)
-	}
-	manual := tx.Model(&models.Question{}).Select("id").Where("manual_concepts = ?", true)
-	if err := tx.Model(&models.QuestionConcept{}).
-		Where("concept_id = ? AND review_status <> 'rejected'", c.ID).
-		Where("source NOT IN ('auto_tag','tag') OR role <> 'practice' OR question_id IN (?)", manual).
-		Count(&count).Error; err != nil {
-		return err
-	}
-	if count != 0 {
-		return fmt.Errorf("%w: 请先调整人工指定或审核过的题目关联", ErrConceptInput)
-	}
-	if err := tx.Where("concept_id = ? AND source IN ('auto_tag','tag') AND role = 'practice' AND review_status <> 'rejected'", c.ID).
-		Delete(&models.QuestionConcept{}).Error; err != nil {
-		return err
-	}
-	if err := tx.Model(c).Update("review_status", "tag_only").Error; err != nil {
-		return err
-	}
-	return models.EnqueueKnowledgeProjection(tx)
 }

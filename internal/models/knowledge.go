@@ -11,6 +11,7 @@ import (
 
 // KnowledgeConcept 表示知识地图中的标准概念节点；Key 一经创建保持稳定，修改名称或别名不会丢失学习历史
 type KnowledgeConcept struct {
+	HiddenOnMap         bool      `gorm:"not null;default:false" json:"hidden_on_map"`
 	Kind                string    `gorm:"size:16;not null;default:skill" json:"kind"`
 	CatalogVersion      string    `gorm:"size:128" json:"catalog_version"`
 	ActiveForPrediction bool      `json:"active_for_prediction"`

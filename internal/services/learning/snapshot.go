@@ -87,11 +87,15 @@ type UserProgressEntry struct {
 }
 
 type dbSnapshotStore struct {
-	mu       sync.RWMutex
-	buildMu  sync.Mutex
-	snapshot *TopologySnapshot
-	usersMu  sync.RWMutex
-	users    map[string]*UserProgressEntry
+	mu            sync.RWMutex
+	buildMu       sync.Mutex
+	snapshot      *TopologySnapshot
+	usersMu       sync.RWMutex
+	users         map[string]*UserProgressEntry
+	adminMu       sync.Mutex
+	adminMap      *GlobalMap
+	adminEpoch    uint64
+	adminGraphRev uint64
 }
 
 var (
@@ -190,7 +194,7 @@ func (s *LearningService) loadTopologySnapshot() (*TopologySnapshot, error) {
 		return snap, nil
 	}
 
-	built, err := buildTopologySnapshot(s.db, curTopo, curRev)
+	built, err := buildTopologySnapshot(s.db, curTopo, curRev, false)
 	if err != nil {
 		return nil, err
 	}
@@ -200,13 +204,34 @@ func (s *LearningService) loadTopologySnapshot() (*TopologySnapshot, error) {
 	return built, nil
 }
 
+// Stored coordinates can predate a catalog deletion. Only use concept features
+// that still exist in this view, keeping independent code and scale features.
+func catalogFingerprint(raw string, byKey map[string]int) map[string]float64 {
+	var fp map[string]float64
+	if raw == "" || json.Unmarshal([]byte(raw), &fp) != nil {
+		return nil
+	}
+	for feature := range fp {
+		if key, ok := strings.CutPrefix(feature, "concept:"); ok {
+			if _, exists := byKey[key]; !exists {
+				delete(fp, feature)
+			}
+		}
+	}
+	return fp
+}
+
 // buildTopologySnapshot 最多执行 4 条紧凑 SQL 构建全站不可变拓扑与位图快照（严格满足冷启动总查询数 <= 5 的性能预算）
-func buildTopologySnapshot(db *gorm.DB, topoEpoch, graphRev uint64) (*TopologySnapshot, error) {
+func buildTopologySnapshot(db *gorm.DB, topoEpoch, graphRev uint64, includeHidden bool) (*TopologySnapshot, error) {
 	sqlDB, _ := db.DB()
 
-	// 查询 1：读取已审核概念节点及其全部别名（单次 LEFT JOIN 合并两次往返）
+	// 先过滤节点，后续关系、题量和推荐都只使用当前视图可见的节点。
 	var concepts []models.KnowledgeConcept
-	if err := db.Where("review_status = ?", "approved").Order("sort_order, id").Find(&concepts).Error; err != nil {
+	query := db.Where("review_status = ?", "approved")
+	if !includeHidden {
+		query = query.Where("hidden_on_map = ?", false)
+	}
+	if err := query.Order("sort_order, id").Find(&concepts).Error; err != nil {
 		return nil, err
 	}
 	validConcept := make(map[uint]bool, len(concepts))
@@ -359,10 +384,6 @@ func buildTopologySnapshot(db *gorm.DB, topoEpoch, graphRev uint64) (*TopologySn
 			if purity <= 0 {
 				purity = 1.0
 			}
-			var fp map[string]float64
-			if strings.TrimSpace(r.FingerprintJSON) != "" {
-				_ = json.Unmarshal([]byte(r.FingerprintJSON), &fp)
-			}
 			questions = append(questions, CompactQuestion{
 				DenseIdx:             dIdx,
 				ID:                   r.QPK,
@@ -375,7 +396,7 @@ func buildTopologySnapshot(db *gorm.DB, topoEpoch, graphRev uint64) (*TopologySn
 				CalibratedDifficulty: prior,
 				Purity:               purity,
 				Signals:              r.DetectedSignals,
-				Fingerprint:          fp,
+				Fingerprint:          catalogFingerprint(r.FingerprintJSON, nodeIdxByKey),
 			})
 		}
 

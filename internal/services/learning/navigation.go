@@ -1,7 +1,6 @@
 package learning
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -150,10 +149,6 @@ func (s *LearningService) QuestionNavigation(idOrKey string, userUUID string, li
 			analyzed := models.AnalyzeQuestionCoordinate(targetQ, nil, rawLinks, matcher)
 			coord = analyzed.Coordinate
 		}
-		var fp map[string]float64
-		if coord.FingerprintJSON != "" {
-			_ = json.Unmarshal([]byte(coord.FingerprintJSON), &fp)
-		}
 		stage := coord.Stage
 		if stage < 1 || stage > 3 {
 			stage = 1
@@ -172,7 +167,7 @@ func (s *LearningService) QuestionNavigation(idOrKey string, userUUID string, li
 			PrimaryConceptIDs:    primaryConceptIDs,
 			RequiresConceptIDs:   requiresConceptIDs,
 			Signals:              coord.DetectedSignals,
-			Fingerprint:          fp,
+			Fingerprint:          catalogFingerprint(coord.FingerprintJSON, snap.NodeIndexByKey),
 		}
 	}
 

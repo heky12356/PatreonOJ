@@ -1,7 +1,6 @@
 package learning
 
 import (
-	"errors"
 	"testing"
 
 	"patreonoj/internal/models"
@@ -93,8 +92,8 @@ func TestClassificationAndTagsAreIndependent(t *testing.T) {
 	if len(ids) != 2 {
 		t.Fatal(ids)
 	}
-	_, err = s.SaveConcept(legacy.ID, ConceptInput{Name: legacy.Name, TagOnly: true})
-	check(err)
+	// Simulate a record archived by an older release.
+	check(db.Model(legacy).Update("review_status", "tag_only").Error)
 	_, err = q.UpdateFieldsByID(b.Id, qsvc.QuestionUpdateInput{Tags: &labels})
 	check(err)
 	loc, err := s.QuestionLocation(b.Id)
@@ -107,16 +106,9 @@ func TestClassificationAndTagsAreIndependent(t *testing.T) {
 	if page.TotalCnt != 1 || page.Result[0].Id != b.Id {
 		t.Fatal(page)
 	}
-	if _, err := s.SaveConcept(bfs.ID, ConceptInput{Name: bfs.Name, TagOnly: true}); !errors.Is(err, ErrConceptInput) {
-		t.Fatal("converted a linked concept")
-	}
 	restored, err := s.SaveConcept(0, ConceptInput{Name: legacy.Name})
 	check(err)
 	if restored.ID != legacy.ID {
 		t.Fatal(restored)
-	}
-	check(s.AlignQuestion(models.QuestionConcept{ConceptID: restored.ID, QuestionID: a.Id, Weight: 1, Role: "practice"}))
-	if _, err := s.SaveConcept(restored.ID, ConceptInput{Name: restored.Name, TagOnly: true}); !errors.Is(err, ErrConceptInput) {
-		t.Fatal("converted an explicit assignment")
 	}
 }

@@ -128,6 +128,8 @@ func RoutersInit(r *gin.Engine, ossClient *oss.OSS) func(context.Context) error 
 
 		adminLearningRouter := learningRouter.Group("/admin").Use(middleware.RequirePermission("admin"))
 		{
+			adminLearningRouter.GET("/catalog", learningCtrl.AdminCatalog)
+			adminLearningRouter.POST("/catalog/batch", learningCtrl.BatchConcepts)
 			adminLearningRouter.GET("/unmapped-tags", learningCtrl.UnmappedTags)
 			adminLearningRouter.POST("/unmapped-tags/resolve", learningCtrl.ResolveUnmappedTags)
 			adminLearningRouter.POST("/rebuild-coordinates", learningCtrl.RebuildCoordinates)

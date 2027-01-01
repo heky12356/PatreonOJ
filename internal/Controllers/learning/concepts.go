@@ -73,6 +73,29 @@ func (lc *LearningController) Concept(c *gin.Context) {
 	shared.APIOK(c, 200, "ok", gin.H{"data": result})
 }
 
+func (lc *LearningController) AdminCatalog(c *gin.Context) {
+	result, err := lc.service.AdminCatalog()
+	if err != nil {
+		conceptError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	shared.APIOK(c, 200, "ok", gin.H{"data": result})
+}
+
+func (lc *LearningController) BatchConcepts(c *gin.Context) {
+	var input learningsvc.ConceptBatch
+	if c.ShouldBindJSON(&input) != nil {
+		shared.APIError(c, 400, "批量操作参数无效")
+		return
+	}
+	if err := lc.service.BatchConcepts(input); err != nil {
+		conceptError(c, err)
+		return
+	}
+	shared.APIOK(c, 200, "ok", gin.H{"data": gin.H{"count": len(input.Items)}})
+}
+
 func (lc *LearningController) SaveConcept(c *gin.Context) {
 	id := uint(0)
 	if c.Param("id") != "" {
@@ -82,12 +105,20 @@ func (lc *LearningController) SaveConcept(c *gin.Context) {
 			return
 		}
 	}
-	var input learningsvc.ConceptInput
+	// Reject old clients' name-only conversion requests before they overwrite a definition.
+	var input struct {
+		learningsvc.ConceptInput
+		LegacyTagOnly bool `json:"tag_only"`
+	}
 	if c.ShouldBindJSON(&input) != nil {
 		shared.APIError(c, 400, "概念参数无效")
 		return
 	}
-	result, err := lc.service.SaveConcept(id, input)
+	if input.LegacyTagOnly {
+		shared.APIError(c, 400, "该操作已移除，请刷新页面")
+		return
+	}
+	result, err := lc.service.SaveConcept(id, input.ConceptInput)
 	if err != nil {
 		conceptError(c, err)
 		return

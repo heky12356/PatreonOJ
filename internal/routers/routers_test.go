@@ -97,9 +97,17 @@ func TestUserRoutesAndSessionLogout(t *testing.T) {
 		{"POST", "/question/import/preview", "", cookie, 403},
 		{"POST", "/question/import", "", &http.Cookie{Name: "session_id", Value: "admin-session"}, 400},
 		{"GET", "/learning/concepts", "", nil, 200},
+		{"GET", "/learning/admin/catalog", "", nil, 401},
+		{"GET", "/learning/admin/catalog", "", cookie, 403},
+		{"GET", "/learning/admin/catalog", "", &http.Cookie{Name: "session_id", Value: "admin-session"}, 200},
+		{"POST", "/learning/admin/catalog/batch", "{}", nil, 401},
+		{"POST", "/learning/admin/catalog/batch", "{}", cookie, 403},
+		{"POST", "/learning/admin/catalog/batch", "{}", &http.Cookie{Name: "session_id", Value: "admin-session"}, 400},
 		{"POST", "/learning/concepts", `{"name":"数组"}`, nil, 401},
 		{"POST", "/learning/concepts", `{"name":"数组"}`, cookie, 403},
 		{"POST", "/learning/concepts", `{"name":"数组","definition":"索引序列","aliases":["array"]}`, &http.Cookie{Name: "session_id", Value: "admin-session"}, 200},
+		{"PUT", "/learning/concepts/1", `{"name":"数组","tag_only":true}`, &http.Cookie{Name: "session_id", Value: "admin-session"}, 400},
+		{"POST", "/learning/admin/catalog/batch", `{"action":"tag_only","items":[{"id":1,"name":"数组"}]}`, &http.Cookie{Name: "session_id", Value: "admin-session"}, 400},
 		{"GET", "/learning/concepts/1", "", nil, 200},
 		{"GET", "/learning/concepts/0", "", nil, 400},
 		{"GET", "/learning/concepts/9999", "", nil, 404},
@@ -139,6 +147,16 @@ func TestUserRoutesAndSessionLogout(t *testing.T) {
 		if response.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("personal concept state is cacheable")
 		}
+	}
+	deleteNode := `{"action":"delete","items":[{"id":1,"name":"数组"}]}`
+	if w := request("POST", "/learning/admin/catalog/batch", deleteNode, cookie); w.Code != 403 {
+		t.Fatalf("non-admin deletion: %d", w.Code)
+	}
+	if w := request("POST", "/learning/admin/catalog/batch", deleteNode, &http.Cookie{Name: "session_id", Value: "admin-session"}); w.Code != 200 || !strings.Contains(w.Body.String(), `"count":1`) {
+		t.Fatalf("admin deletion: %d %s", w.Code, w.Body)
+	}
+	if w := request("GET", "/learning/concepts/1", "", nil); w.Code != 404 {
+		t.Fatalf("deleted concept still accessible: %d", w.Code)
 	}
 	w = request("GET", "/user/1/public", "", nil)
 	if w.Code != 200 || strings.Contains(w.Body.String(), "email") || strings.Contains(w.Body.String(), "gravatar_enabled") {
